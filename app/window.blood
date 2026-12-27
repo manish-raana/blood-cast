@@ -1,0 +1,215 @@
+/// The main loop: runs the windows, tells `App` what the media engine reports, and carries out what
+/// `App` asks for.
+namespace bloodcast
+
+@derive(Copy, Eq, Show)
+pub enum Win { Main, Floating }
+
+const PRIVACY_KEY: u32 = 1u32
+const LOCK_KEY: u32 = 2u32
+const MARK_KEY: u32 = 3u32
+/// Seconds between readings of the engine's numbers when nothing else happens.
+const READING: f64 = 0.1
+
+priv fn main_window(a: App) -> ui.app.WindowSpec {
+    ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 640.0, h: 520.0 }, min: .Some(ui.app.Size { w: 640.0, h: 480.0 }), close: .Ask, visible: a.window } }
+}
+priv fn floating_window() -> ui.app.WindowSpec {
+    ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size { w: FLOAT_W, h: FLOAT_H }, close: .Ask }, screen_share_private: true, capacity: 64 }
+}
+
+priv fn access() -> Access needs { Native } {
+    Access { screen: Native.permission(SCREEN), camera: Native.permission(CAMERA), mic: Native.permission(MIC), keys: Native.permission(KEYS), caret: Native.permission(CARET) }
+}
+
+/// Whether `now` says something new that can't wait for the next regular reading.
+priv fn is_news(was: Snapshot, now: Snapshot) -> bool {
+    was.link != now.link || was.link_attempt != now.link_attempt || was.capture != now.capture || was.camera != now.camera || was.mic != now.mic || was.mic_level != now.mic_level || was.record != now.record || was.cam_x != now.cam_x || was.cam_y != now.cam_y
+}
+
+priv fn mods_of(s: cast.Shortcut) -> ui.Mods { ui.Mods { cmd: s.command, shift: s.shift, opt: s.option, ctrl: s.control } }
+
+pub fn run_app() needs { Native, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.Host, ui.desktop.CredentialHost } {
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    let a = begin(load_settings(), access())
+    a.stats = std.sys.Env.var("BLOODCAST_STATS") is .Some(_)
+    let wake = Native.wake_fd()
+    let listed = 0u32
+    let plugged = 0u32
+    let polled = 0.0
+    // The stream key, held only while a stream is on. Reconnecting must not need the Keychain, which
+    // may be locked by then or ask for a password.
+    let held = ""
+    let extra = false
+    while r.next(mut a, { s, mut sh =>
+        sh.window_with(.Main, NAME, main_window(s))
+        sh.on_close(.CloseWindow)
+        if s.settings.floating && s.stream.is_busy() { sh.window_with(.Floating, "BloodCast controls", floating_window()); sh.on_close(.Floating) }
+        sh.on_quit(.CloseWindow)
+        sh.fd(wake, .Nothing)
+        // Only a stream needs a clock. When nothing happens nothing is drawn, and macOS can take back
+        // the graphics memory. New devices, permissions and pictures all wake the loop through `wake`.
+        if s.is_busy() || s.stats { sh.every("tick", std.time.millis(250), .Tick) }
+    }, { id, s, mut v =>
+        if id == .Floating { draw_floating(s, mut v) } else { draw(s, mut v) }
+        v.key(.Hotkey { id: PRIVACY_KEY }, ui.Mods {}, .Private)
+        v.key(.Hotkey { id: LOCK_KEY }, ui.Mods {}, .Lock)
+        v.key(.Hotkey { id: MARK_KEY }, ui.Mods {}, .Mark)
+    }, update) {
+        Native.wake_clear()
+        let out: Vec<Msg> = []
+
+        // What the engine reports.
+        let now = look()
+        let at = Native.now()
+        if is_news(a.media, now) || at - a.now >= READING { out.push(.Media { now, at }) }
+        if now.sources_rev != listed { listed = now.sources_rev; out.push(.Listed { sources: read_sources() }) }
+        if now.devices_rev != plugged { plugged = now.devices_rev; out.push(.Plugged { devices: read_devices() }) }
+        if at - polled >= 0.5 || now.capture != ON { polled = at; let is = access(); if is != a.access { out.push(.Allowed { access: is }) } }
+        if r.window(.Main) is .Some(info) { if info.w > 0.0 && (info.w != a.win_w || info.h != a.win_h) { out.push(.Sized { w: info.w, h: info.h }) } }
+        while true {
+            match Native.action_take() {
+                1i32 => out.push(.Start)
+                2i32 => out.push(.Stop)
+                3i32 => out.push(.MicOnOff)
+                4i32 => out.push(.CameraOnOff)
+                5i32 => out.push(.Private)
+                6i32 => out.push(.ShowWindow)
+                7i32 => out.push(.CloseWindow)
+                8i32 => out.push(.Tape)
+                9i32 => out.push(.Lock)
+                10i32 => out.push(.Mark)
+                _ => break
+            }
+        }
+
+        // New pictures. The renderer reads the native buffers directly.
+        if a.window { show_pictures(mut r, a, mut out) }
+
+        // Hand the news over, do what it leads to, and repeat until nothing is left.
+        let quitting = false
+        while !out.is_empty() || !a.todo.is_empty() {
+            let news = std.mem.take(mut out)
+            for m in move news { let _ = r.send(mut a, .Main, move m, update) }
+            let todo = std.mem.take(mut a.todo)
+            for d in move todo {
+                if d is .Quit { quitting = true }
+                if d is .Shortcut { out.push(.ShortcutTaken { taken: !register(mut r, a.settings.shortcut) }) }
+                carry_out(a, move d, mut out, mut held)
+            }
+        }
+        if quitting { r.request_quit() }
+
+        // These two shortcuts are only taken from other apps while something is on.
+        if a.is_busy() != extra { extra = a.is_busy(); extra_keys(mut r, extra) }
+
+        let live = a.stream.is_busy()
+        if !live && !held.is_empty() { held = "" }
+        Native.menubar(flag(live), flag(a.can_start()), flag(!a.is_quiet()), 1i32, flag(a.settings.camera_on), 1i32, flag(a.hidden), flag(a.is_recording()), flag(a.locked), std.bytes.of_str(if live { cast.clock(a.stream.elapsed(a.now)) } else if a.is_recording() { cast.clock(a.media.record_seconds.to_f64()) } else { "" }))
+        // The settings button sits in the title bar.
+        Native.titlebar((a.win_w - 46.0).to_f64(), a.win_w.to_f64())
+    }
+    Native.shutdown(1500i32)
+}
+
+priv fn show_pictures(mut r: ui.app.Runner<Win, Msg>, a: App, mut out: Vec<Msg>) needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
+    let frame = Native.preview_take()
+    let thumbs: Vec<(u32, u64)> = []
+    if a.panel == .Sources {
+        while true {
+            let slot = 0u32
+            let buffer = Native.thumb_take(mut slot)
+            if buffer == 0 { break }
+            thumbs.push((slot, buffer))
+        }
+    }
+    if frame == 0 && thumbs.is_empty() { return }
+    let _ = r.with_window(.Main) { mut w =>
+        if frame != 0 { if ui.ExternalSlot.new(PREVIEW_SLOT) is .Some(s) { let _ = w.bind_external(s, .PixelBuffer, frame, true) } }
+        for (slot, buffer) in thumbs { if ui.ExternalSlot.new(slot) is .Some(s) { let _ = w.bind_external(s, .PixelBuffer, buffer, true) } }
+    }
+    if frame != 0 && !a.seen { out.push(.Seen) }
+    r.invalidate(.Main)
+}
+
+/// Whether macOS accepted the privacy shortcut.
+priv fn register(mut r: ui.app.Runner<Win, Msg>, s: cast.Shortcut) -> bool needs { ui.WindowHost } {
+    let ok = false
+    let .Some(code) = s.code() else { return false }
+    let _ = r.with_window(.Main) { mut w =>
+        let _ = w.unregister_hotkey(PRIVACY_KEY)
+        ok = w.register_hotkey(PRIVACY_KEY, code, mods_of(s))
+    }
+    ok
+}
+
+/// Holding the view and setting a marker, from any app.
+pub const LOCK: cast.Shortcut = cast.Shortcut { key: "L" }
+pub const MARK: cast.Shortcut = cast.Shortcut { key: "M" }
+priv fn extra_keys(mut r: ui.app.Runner<Win, Msg>, on: bool) needs { ui.WindowHost } {
+    let _ = r.with_window(.Main) { mut w =>
+        for (id, s) in [(LOCK_KEY, LOCK), (MARK_KEY, MARK)] {
+            let _ = w.unregister_hotkey(id)
+            if on { if s.code() is .Some(code) { let _ = w.register_hotkey(id, code, mods_of(s)) } }
+        }
+    }
+}
+
+/// Does one thing outside the app, and reports back in `out` when it matters.
+priv fn carry_out(a: App, move d: Do, mut out: Vec<Msg>, mut held: str) needs { Native, std.sys.Env, std.sys.Fs, ui.desktop.Host, ui.desktop.CredentialHost } {
+    match move d {
+        .Canvas => { let p = a.plan(); let (w, h) = size_of(p, a.settings.effects); Native.canvas(w, h, p.fps) }
+        .Share => Native.source(a.source.kind, a.source.id)
+        .Camera => { Native.camera(std.bytes.of_str(if a.settings.camera_on { a.settings.camera } else { "" })); Native.motion(motion_of(a.settings, a.locked)) }
+        .Mic => Native.mic(std.bytes.of_str(if a.settings.mic_on { a.settings.mic } else { "" }))
+        .Mute => Native.mic_muted(flag(a.muted || (a.hidden && a.settings.private_mic_off)))
+        .ComputerSound => Native.system_audio(flag(a.settings.computer_sound))
+        .Motion => Native.motion(motion_of(a.settings, a.locked))
+        .Style => Native.style(style_of(a.settings, a.access))
+        .Picture => if Native.picture(std.bytes.of_str(if a.settings.effects.background == .Picture { a.settings.effects.picture } else { "" })) == 0i32 { out.push(.BadPicture) }
+        .Privacy => { let p = a.settings.privacy; Native.privacy(flag(a.hidden), flag(p.screen), flag(p.camera), flag(p.sound), std.bytes.of_str(p.text)) }
+        .Discard => Native.discard()
+        .Protect => Native.protect(protected_ids(a.settings))
+        .Record => {
+            let r = a.settings.recording
+            let p = a.plan()
+            Native.record(std.bytes.of_str("${r.folder}/${if r.file == .Mov { ".mov" } else { ".mp4" }}"), if r.high { p.video_kbps * 2i32 } else { p.video_kbps }, p.audio_kbps, flag(r.notes))
+        }
+        .StopRecord => Native.record_stop()
+        .Mark => Native.record_mark()
+        .ShowFile => {
+            let none: Vec<u8> = []
+            let path = Vec.filled<u8>(Native.record_path(mut none), 0u8)
+            let _ = Native.record_path(mut path)
+            Native.reveal(path)
+        }
+        .CameraEffects => Native.camera_effects()
+        .PickPicture => {
+            let files = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { prompt: .Some("Use Picture"), allowed_extensions: ["png", "jpg", "jpeg", "heic", "webp", "tiff"] })? } catch { _ => .None }
+            if files is .Some(f) && f.len() > 0 { out.push(.PictureFile { path: f[0].clone() }) } else if a.settings.effects.picture.is_empty() { out.push(.BadPicture) }
+        }
+        .PickFolder => {
+            let files = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { prompt: .Some("Use Folder"), can_choose_files: false, can_choose_directories: true })? } catch { _ => .None }
+            if files is .Some(f) && f.len() > 0 { out.push(.RecordingOptions { to: cast.Recording { folder: f[0].clone(), ..a.settings.recording.clone() } }) }
+        }
+        .Connect => {
+            let .Some(dest) = a.settings.destination() else { out.push(.NoKey { denied: false }); return }
+            if held.is_empty() { held = try { read_key(dest.id)? } catch { ui.desktop.CredentialError.NotFound => { out.push(.NoKey { denied: false }); return }, _ => { out.push(.NoKey { denied: true }); return } } }
+            out.push(.Began { attempt: connect(dest.server, held, a.plan(), a.settings.privacy.delay) })
+        }
+        .Hangup => Native.unpublish()
+        .Ask { what } => Native.permission_ask(what)
+        .AccessSettings { what } => Native.permission_settings(what)
+        .ListSources => Native.sources_refresh()
+        .OpenPage { url } => { try { ui.desktop.open_url(url)? } catch { _ => out.push(.Trouble { text: "The page couldn't be opened. It is $url", fix: .None }) } }
+        .Save => { try { save_settings(a.settings)? } catch { std.sys.IoError { .. } => out.push(.Trouble { text: "Your settings couldn't be saved. Check that your disk isn't full.", fix: .None }) } }
+        .SaveKey { id, secret } => { try { save_key(id, secret)? } catch { _ => out.push(.Trouble { text: "The stream key couldn't be saved in the Keychain.", fix: .EditKey }) } }
+        .ForgetKey { id } => { try { forget_key(id)? } catch { _ => out.push(.Trouble { text: "The stream key is still in the Keychain. Remove it in Keychain Access.", fix: .None }) } }
+        .CheckKey { id } => { let found = try { let _ = read_key(id)?; true } catch { _ => false }; out.push(.KeyKnown { id, found }) }
+        .Front => Native.front()
+        .Relaunch => Native.relaunch()
+        .Shortcut | .Quit => {}
+    }
+}

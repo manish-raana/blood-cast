@@ -1,0 +1,51 @@
+/// Which key presses may be shown to viewers. Anything that isn't listed here is never shown, and
+/// the caller drops it on the spot. Nothing is kept.
+namespace motion
+
+/// Keys with a name of their own, by macOS virtual key code.
+priv fn special(code: i32) -> str {
+    match code {
+        36i32 | 76i32 => "return"
+        48i32 => "tab"
+        49i32 => "space"
+        51i32 => "delete"
+        53i32 => "esc"
+        123i32 => "←"
+        124i32 => "→"
+        125i32 => "↓"
+        126i32 => "↑"
+        _ => ""
+    }
+}
+
+/// The keycaps to show for a press, or nothing. `letter` is the key's capital letter, digit or sign.
+///
+/// Without Command or Control a key press can be part of what someone types, so only Escape is shown.
+/// Option on its own types special characters, and so does Shift.
+pub fn caps(code: i32, letter: u32, command: bool, control: bool, option: bool, shift: bool) -> Vec<str> {
+    let name = special(code)
+    if !command && !control { return if code == 53i32 && !option && !shift { [name] } else { [] } }
+    let key = if !name.is_empty() { name } else if letter > 32u32 && letter < 127u32 {
+        let b = std.bytes.Bytes.new()
+        b.push_byte((if letter >= 97u32 && letter <= 122u32 { letter - 32u32 } else { letter }).to_u8())
+        b.to_str() ?? ""
+    } else { "" }
+    if key.is_empty() { return [] }
+    let all: Vec<str> = []
+    if control { all.push("⌃") }
+    if option { all.push("⌥") }
+    if shift { all.push("⇧") }
+    if command { all.push("⌘") }
+    all.push(key)
+    all
+}
+
+/// Writes the keycaps to `out`, one per line, and returns their length. 0 means: show nothing.
+@export("motion_shortcut")
+pub fn caps_c(code: i32, letter: u32, mods: i32, mut out: [u8]) -> u64 {
+    let text = ""
+    for c in caps(code, letter, mods & 1i32 != 0i32, mods & 2i32 != 0i32, mods & 4i32 != 0i32, mods & 8i32 != 0i32) { text = if text.is_empty() { c.clone() } else { "$text\n$c" } }
+    let bytes = std.bytes.of_str(text)
+    let _ = std.slice.copy_bytes(mut out, bytes)
+    bytes.len()
+}

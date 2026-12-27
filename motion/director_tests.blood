@@ -1,0 +1,369 @@
+/// The zoom's test harness: plays scripted and random sessions through the director and checks every
+/// frame of the result. `blood test motion` runs it without a screen, a camera or macOS permissions.
+namespace motion
+
+/// One session: a director, what it is told, and what it said last.
+@derive(Copy)
+struct Play { d: Director = Director {}, c: Config = Config { zoom_mode: 1i32 }, i: Input = Input { time: 100.0 }, f: Frame = Frame {}, fps: f64 = 60.0 }
+
+fn Play.tick(mut p: Play) {
+    p.i.time += 1.0 / p.fps
+    let was = p.f
+    p.f = direct(mut p.d, p.c, p.i)
+    p.i.presses = 0i32
+    p.i.scrolls = 0i32
+    p.i.keys = 0i32
+    check(p, was)
+}
+fn Play.wait(mut p: Play, seconds: f64) { for _ in 0..std.f64.round(seconds * p.fps).to_u64() { p.tick() } }
+fn Play.point(mut p: Play, x: f64, y: f64) { p.i.x = x; p.i.y = y }
+fn Play.click(mut p: Play, x: f64, y: f64) {
+    p.point(x, y)
+    p.i.press_x = x
+    p.i.press_y = y
+    p.i.presses = 1i32
+    p.i.down = 1i32
+    p.tick()
+    p.i.down = 0i32
+    p.tick()
+}
+fn start(mode: i32) -> Play { let p = Play {}; p.c.zoom_mode = mode; p.wait(0.5); p }
+
+/// What must be true of every single frame.
+fn check(p: Play, was: Frame) {
+    let k = p.f.content
+    assert std.f64.is_finite(k.x) && std.f64.is_finite(k.y) && std.f64.is_finite(p.f.zoom)
+    assert p.f.zoom >= 0.9999 && p.f.zoom <= 3.0001
+    // Nothing beyond the source's edge ever shows. A source of another shape has bars to begin with,
+    // and they may still be closing while the view glides.
+    let still = p.d.gliding == 0i32
+    if k.w >= 1.0 && (still || k.w / p.f.zoom > 0.9999) { assert k.x <= 0.000001 && k.x + k.w >= 0.999999 }
+    if k.h >= 1.0 && (still || k.h / p.f.zoom > 0.9999) { assert k.y <= 0.000001 && k.y + k.h >= 0.999999 }
+    // No jumps: a full zoom and a full pan at once are the fastest that anything moves.
+    if was.zoom > 0.0 && was.content.w > 0.0 {
+        let most = (0.5 + 8.0 * (std.num.clamp(p.c.zoom, MIN_ZOOM, MAX_ZOOM) - 1.0)) / p.fps
+        assert std.f64.abs(k.x - was.content.x) < most && std.f64.abs(k.y - was.content.y) < most && std.f64.abs(k.w - was.content.w) < most
+    }
+}
+/// Where a point of the source shows in the frame.
+fn Play.shown(p: Play, x: f64, y: f64) -> (f64, f64) { (p.f.content.x + x * p.f.content.w, p.f.content.y + y * p.f.content.h) }
+fn near(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+test "a click zooms in on it, holds, and goes back after a rest" {
+    let p = start(CLICK)
+    assert p.f.zoom == 1.0 && p.f.content.x == 0.0 && p.f.moving == 0i32
+    p.click(0.4, 0.6)
+    let last = p.f.zoom
+    for _ in 0..20 { p.tick(); assert p.f.zoom >= last; last = p.f.zoom }
+    assert near(p.f.zoom, 1.6, 0.0001)
+    let (x, y) = p.shown(0.4, 0.6)
+    assert near(x, 0.5, 0.001) && near(y, 0.5, 0.001)
+    // Still there just before the rest is over, then out within half a second.
+    p.wait(2.0)
+    assert near(p.f.zoom, 1.6, 0.0001)
+    p.wait(1.1)
+    assert p.f.zoom == 1.0 && near(p.f.content.x, 0.0, 0.0001)
+    assert p.f.moving == 0i32
+}
+
+test "every setting changes what it says" {
+    let p = start(CLICK)
+    p.c.zoom = 2.5; p.c.zoom_in = 1.0; p.c.zoom_out = 1.0; p.c.hold = 4.0
+    p.click(0.5, 0.5)
+    p.wait(0.4)
+    assert p.f.zoom > 1.05 && p.f.zoom < 2.2
+    p.wait(0.7)
+    assert near(p.f.zoom, 2.5, 0.001)
+    p.wait(2.5)
+    assert near(p.f.zoom, 2.5, 0.001)
+    p.wait(2.6)
+    assert p.f.zoom == 1.0
+    // Outside the range is as far as the range goes.
+    p.wait(30.0)
+    p.c.zoom = 9.0
+    p.click(0.5, 0.5)
+    p.wait(1.5)
+    assert near(p.f.zoom, 3.0, 0.001)
+    p.c.zoom_mode = OFF
+    p.wait(1.5)
+    assert p.f.zoom == 1.0
+}
+
+test "clicks next to each other don't move the view" {
+    let p = start(CLICK)
+    p.click(0.5, 0.5)
+    p.wait(1.0)
+    let was = p.f.content
+    for (x, y) in [(0.52f64, 0.5f64), (0.45, 0.55), (0.6, 0.4), (0.5, 0.5)] { p.click(x, y); p.wait(0.5); assert p.f.content == was }
+}
+
+test "a nearby click shifts the view a little, a distant one glides there without zooming out" {
+    let p = start(CLICK)
+    p.click(0.5, 0.5)
+    p.wait(1.0)
+    let was = p.f.content.x
+    p.click(0.76, 0.5)
+    p.wait(1.0)
+    let step = was - p.f.content.x
+    assert step > 0.02 && step < 0.35
+    assert near(p.f.zoom, 1.6, 0.0001)
+    p.click(0.1, 0.1)
+    for _ in 0..60 { p.tick(); assert near(p.f.zoom, 1.6, 0.0001) }
+    let (x, y) = p.shown(0.1, 0.1)
+    assert x > 0.0 && x < 0.5 && y > 0.0 && y < 0.5
+    // The corner itself is as far as the view goes.
+    assert near(p.f.content.x, 0.0, 0.001) && near(p.f.content.y, 0.0, 0.001)
+}
+
+test "rapid clicks all over the screen move the view only now and then" {
+    let p = start(CLICK)
+    p.click(0.5, 0.5)
+    p.wait(1.0)
+    let turns = 0i64
+    let (last, way) = (p.f.content.x, 0.0f64)
+    // Ten clicks a second, left and right in turn, for three seconds.
+    for n in 0..30 {
+        p.click(if n % 2 == 0 { 0.15 } else { 0.85 }, 0.5)
+        for _ in 0..4 {
+            p.tick()
+            let go = p.f.content.x - last
+            if std.f64.abs(go) > 0.0005 { if way * go < 0.0 { turns += 1 }; way = go }
+            last = p.f.content.x
+        }
+    }
+    assert turns <= 4
+}
+
+test "rapid clicking in one place zooms once" {
+    let p = start(CLICK)
+    let least = 9.0
+    for _ in 0..40 { p.click(0.3, 0.3); p.wait(0.08) }
+    for _ in 0..60 { p.tick(); least = std.num.min(least, p.f.zoom) }
+    assert near(least, 1.6, 0.0001)
+}
+
+test "work in the view keeps it there: moving, scrolling, typing and dragging" {
+    for kind in 0..4 {
+        let p = start(CLICK)
+        p.click(0.5, 0.5)
+        for n in 0..80 {
+            match kind {
+                0 => p.point(0.5 + 0.02 * (n % 5).to_f64(), 0.5)
+                1 => p.i.scrolls = 1i32
+                2 => p.i.keys = 1i32
+                _ => { p.i.down = 1i32; p.point(0.5 + 0.002 * n.to_f64(), 0.5) }
+            }
+            p.wait(0.1)
+            if n > 5 { assert near(p.f.zoom, 1.6, 0.0001) }
+        }
+        p.i.down = 0i32
+        p.wait(4.5)
+        assert p.f.zoom == 1.0
+    }
+}
+
+test "scrolling, typing and moving alone never zoom in click focus" {
+    let p = start(CLICK)
+    for n in 0..100 { p.i.scrolls = 1i32; p.i.keys = 1i32; p.point(0.01 * n.to_f64(), 0.5); p.wait(0.05); assert p.f.zoom == 1.0 }
+}
+
+test "a drag keeps its end in the picture" {
+    let p = start(CLICK)
+    p.click(0.3, 0.5)
+    p.wait(0.6)
+    p.i.press_x = 0.3; p.i.press_y = 0.5; p.i.presses = 1i32; p.i.down = 1i32
+    for n in 0..90 { p.point(0.3 + 0.0075 * n.to_f64(), 0.5); p.tick() }
+    p.wait(0.6)
+    let (x, _) = p.shown(p.i.x, p.i.y)
+    assert x > 0.0 && x <= 1.0
+}
+
+test "clicks in the corners and outside show nothing beyond the screen" {
+    for (x, y) in [(0.0f64, 0.0f64), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.0), (1.0, 0.5)] {
+        let p = start(CLICK)
+        p.c.zoom = 3.0
+        p.click(x, y)
+        p.wait(1.0)
+        assert near(p.f.zoom, 3.0, 0.001)
+    }
+    // A click on another display is none of our business.
+    let p = start(CLICK)
+    p.click(1.4, 0.5)
+    p.wait(1.0)
+    assert p.f.zoom == 1.0
+}
+
+test "leaving and coming straight back waits longer the next time" {
+    let p = start(CLICK)
+    let held: Vec<f64> = []
+    for _ in 0..3 {
+        p.click(0.5, 0.5)
+        let t = 0.0
+        while p.d.goal > 1.0 { p.tick(); t += 1.0 / p.fps }
+        held.push(t)
+        p.wait(1.0)
+    }
+    assert held[1] > held[0] * 1.3 && held[2] > held[1] * 1.3
+    // After a long break it is as quick as before.
+    p.wait(30.0)
+    p.click(0.5, 0.5)
+    p.wait(3.2)
+    assert p.f.zoom == 1.0
+}
+
+test "clicking while it zooms out turns round smoothly" {
+    let p = start(CLICK)
+    p.click(0.3, 0.3)
+    while p.d.goal > 1.0 { p.tick() }
+    p.wait(0.2)
+    assert p.f.zoom > 1.05 && p.f.zoom < 1.55
+    // `check` fails on any jump.
+    p.click(0.8, 0.7)
+    p.wait(1.2)
+    assert near(p.f.zoom, 1.6, 0.001)
+    let (x, y) = p.shown(0.8, 0.7)
+    assert x > 0.4 && x < 0.95 && y > 0.4 && y < 0.95
+}
+
+test "follow mode moves only when the cursor leaves the dead zone" {
+    let p = start(FOLLOW)
+    p.point(0.5, 0.5); p.tick(); p.point(0.51, 0.5)
+    p.wait(1.0)
+    assert near(p.f.zoom, 1.6, 0.001)
+    let was = p.f.content.x
+    // Half of the view is free: that is 0.156 of the screen on each side.
+    p.point(0.6, 0.5); p.wait(0.8)
+    assert near(p.f.content.x, was, 0.0001)
+    p.point(0.8, 0.5); p.wait(1.2)
+    let (x, _) = p.shown(0.8, 0.5)
+    assert near(x, 0.75, 0.01)
+    // With no dead zone the cursor stays in the middle.
+    p.c.dead_zone = 0.0
+    p.point(0.6, 0.5); p.wait(1.2)
+    let (mid, _) = p.shown(0.6, 0.5)
+    assert near(mid, 0.5, 0.01)
+}
+
+test "developer mode follows the caret, not the mouse, and rests longer" {
+    let p = start(DEVELOPER)
+    p.i.has_caret = 1i32
+    p.i.caret_x = 0.3; p.i.caret_y = 0.3; p.i.keys = 1i32
+    p.wait(0.6)
+    assert near(p.f.zoom, 1.6, 0.001)
+    let was = p.f.content
+    // Typing along a line keeps the view still, whatever the mouse does.
+    for n in 0..60 { p.i.keys = 1i32; p.i.caret_x = 0.3 + 0.001 * n.to_f64(); p.point(0.9, 0.1 + 0.01 * n.to_f64()); p.wait(0.05); assert p.f.content == was }
+    // On to the terminal at the bottom: one glide, no zooming out.
+    p.i.caret_x = 0.3; p.i.caret_y = 0.9; p.i.keys = 1i32
+    for _ in 0..60 { p.tick(); assert near(p.f.zoom, 1.6, 0.001) }
+    let (_, y) = p.shown(0.3, 0.9)
+    assert y > 0.4 && y <= 0.96
+    // Reading for five seconds is fine.
+    p.wait(4.0)
+    assert near(p.f.zoom, 1.6, 0.001)
+    p.wait(3.5)
+    assert p.f.zoom == 1.0
+}
+
+test "developer mode without a caret keeps to the last click" {
+    let p = start(DEVELOPER)
+    p.click(0.7, 0.7)
+    p.wait(9.0)
+    assert p.f.zoom == 1.0
+    p.i.keys = 1i32
+    p.wait(1.0)
+    let (x, y) = p.shown(0.7, 0.7)
+    assert near(p.f.zoom, 1.6, 0.001) && near(x, 0.5, 0.2) && near(y, 0.5, 0.2)
+}
+
+test "a locked view stays, whatever happens" {
+    let p = start(CLICK)
+    p.click(0.3, 0.3)
+    p.wait(1.0)
+    p.c.locked = 1i32
+    let was = p.f.content
+    p.wait(5.0)
+    p.click(0.9, 0.9)
+    p.wait(5.0)
+    assert p.f.content == was
+    p.c.locked = 0i32
+    p.wait(3.5)
+    assert p.f.zoom == 1.0
+}
+
+test "the movement is the same at 30 and 60 frames a second" {
+    let (a, b) = (start(CLICK), start(CLICK))
+    b.fps = 30.0
+    b.d = Director {}
+    a.d = Director {}
+    a.wait(1.0); b.wait(1.0)
+    a.i.presses = 1i32; a.i.press_x = 0.2; a.i.press_y = 0.8
+    b.i.presses = 1i32; b.i.press_x = 0.2; b.i.press_y = 0.8
+    a.wait(1.0 / 30.0); b.wait(1.0 / 30.0)
+    for _ in 0..12 { a.wait(1.0 / 30.0); b.wait(1.0 / 30.0); assert near(a.f.zoom, b.f.zoom, 0.07) }
+    a.wait(0.5); b.wait(0.5)
+    assert near(a.f.zoom, b.f.zoom, 0.0001) && near(a.f.content.x, b.f.content.x, 0.0001)
+    // The spring itself is exact at any step.
+    let (x, y) = (Value {}, Value {})
+    for _ in 0..60 { chase(mut x, 1.0, 0.5, 1.0 / 60.0) }
+    for _ in 0..7 { chase(mut y, 1.0, 0.5, 1.0 / 7.0) }
+    assert near(x.at, y.at, 0.000001)
+}
+
+test "windows of any shape keep their shape and their edges" {
+    for shape in [0.4f64, 1.0, 1.6, 3.2] {
+        let p = start(CLICK)
+        p.i.source_aspect = shape
+        p.d = Director {}
+        p.f = Frame {}
+        p.wait(0.2)
+        let k = p.f.content
+        assert near(k.w * p.c.aspect / k.h, shape, 0.0001) && (near(k.w, 1.0, 0.0001) || near(k.h, 1.0, 0.0001))
+        p.click(0.95, 0.95)
+        p.wait(1.0)
+        assert near(p.f.content.w * p.c.aspect / p.f.content.h, shape, 0.0001)
+    }
+}
+
+test "a pause in the pictures isn't a jump" {
+    let p = start(CLICK)
+    p.click(0.2, 0.2)
+    p.i.time += 3600.0
+    p.tick()
+    p.wait(4.0)
+    assert p.f.zoom == 1.0
+}
+
+test "random sessions never show an edge, jump, or get stuck" {
+    let r = 88172645463325252u64
+    for run in 0..60 {
+        let p = Play {}
+        p.c.zoom_mode = 1i32 + (run % 3).to_i32()
+        p.c.zoom = 1.2 + 0.03 * run.to_f64()
+        p.c.layout = (run % 6).to_i32()
+        p.c.cam_on = (run % 2).to_i32()
+        p.c.cam_smart = 1i32
+        p.c.cam_x = 0.8; p.c.cam_y = 0.7; p.c.cam_w = 0.15; p.c.cam_h = 0.26
+        p.i.source_aspect = [1.7777f64, 1.54, 0.8][run % 3]
+        for _ in 0..600 {
+            r = r ^ (r << 13)
+            r = r ^ (r >> 7)
+            r = r ^ (r << 17)
+            let (a, b) = ((r % 1000).to_f64() / 1000.0, ((r / 1000) % 1000).to_f64() / 1000.0)
+            match (r / 1000000) % 24 {
+                0 => p.click(a, b)
+                1 => p.point(a, b)
+                2 => p.i.scrolls = 3i32
+                3 => p.i.keys = 1i32
+                4 => { p.i.down = 1i32; p.i.presses = 1i32; p.i.press_x = p.i.x; p.i.press_y = p.i.y }
+                5 => p.i.down = 0i32
+                6 => { p.i.has_caret = 1i32; p.i.caret_x = a; p.i.caret_y = b; p.i.keys = 1i32 }
+                7 => p.wait(a)
+                _ => p.tick()
+            }
+        }
+        p.i.down = 0i32
+        p.wait(25.0)
+        assert p.f.zoom == 1.0 && p.f.moving == 0i32
+    }
+}

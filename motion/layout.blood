@@ -1,0 +1,130 @@
+/// Where the screen and the webcam go on the stream picture.
+namespace motion
+
+@derive(Copy, Eq, Show)
+pub struct Plan { frame: Box, cam: Box, radius: f64 = 0.0, shadow: f64 = 0.0, cam_radius: f64 = 0.0 }
+
+/// Free space between things, as a share of the canvas height.
+const GAP: f64 = 0.04
+
+/// The largest box of `aspect` centred in `room`, in canvas units.
+pub fn centred(aspect: f64, room: Box, canvas: f64) -> Box {
+    let (w, h) = fit(aspect, room.w * canvas / std.num.max(room.h, 0.0001))
+    Box { x: room.x + room.w * (1.0 - w) / 2.0, y: room.y + room.h * (1.0 - h) / 2.0, w: room.w * w, h: room.h * h }
+}
+
+/// A box shrunk by `by` canvas heights on every side.
+priv fn inset(b: Box, by: f64, canvas: f64) -> Box { Box { x: b.x + by / canvas, y: b.y + by, w: std.num.max(b.w - 2.0 * by / canvas, 0.01), h: std.num.max(b.h - 2.0 * by, 0.01) } }
+
+pub fn plan(c: Config, source_aspect: f64) -> Plan {
+    let all = Box { w: 1.0, h: 1.0 }
+    let put = Box { x: c.cam_x, y: c.cam_y, w: c.cam_w, h: c.cam_h }
+    // Layouts with a place for the webcam fall back to a floating screen without one.
+    let layout = if c.cam_on == 0i32 && (c.layout == FACECAM || c.layout == SIDE || c.layout == PRESENTER) { FLOATING } else { c.layout }
+    // These always need some air, whatever the padding is set to.
+    let air = std.num.clamp(std.num.max(c.padding, GAP), 0.0, 0.25)
+    let round = std.num.max(c.radius, 0.018)
+    let shade = std.num.max(c.shadow, 0.35)
+    let floating = Plan { frame: centred(source_aspect, inset(all, air, c.aspect), c.aspect), cam: put, radius: round, shadow: shade, cam_radius: c.cam_radius }
+    match layout {
+        FLOATING => floating
+        FACECAM => {
+            // A strip on the right, with the webcam at its bottom.
+            let cam_w = 0.235
+            let cam_h = cam_w * c.aspect * 0.8
+            let room = Box { x: 0.0, y: 0.0, w: 1.0 - cam_w * 0.62, h: 1.0 }
+            Plan { frame: centred(source_aspect, inset(room, air, c.aspect), c.aspect), cam: Box { x: 1.0 - cam_w - air * 0.8 / c.aspect, y: 1.0 - cam_h - air * 0.8, w: cam_w, h: cam_h }, radius: round, shadow: shade, cam_radius: 0.03 }
+        }
+        SIDE => {
+            let left = Box { x: 0.0, y: 0.0, w: 0.68, h: 1.0 }
+            let f = centred(source_aspect, Box { x: air / c.aspect, y: air, w: left.w - air / c.aspect * 1.5, h: 1.0 - 2.0 * air }, c.aspect)
+            let x = f.x + f.w + air / c.aspect
+            Plan { frame: f, cam: Box { x, y: f.y, w: std.num.max(1.0 - x - air / c.aspect, 0.05), h: f.h }, radius: round, shadow: shade, cam_radius: round }
+        }
+        PRESENTER => {
+            // The person fills the picture and the screen sits beside them.
+            let f = centred(source_aspect, Box { x: 0.52, y: 0.5, w: 0.48 - GAP / c.aspect, h: 0.5 - GAP }, c.aspect)
+            Plan { frame: Box { x: 1.0 - GAP / c.aspect - f.w, y: 1.0 - GAP - f.h, w: f.w, h: f.h }, cam: all, radius: round, shadow: shade, cam_radius: 0.0 }
+        }
+        VERTICAL => {
+            // For a tall picture: the whole screen across the top and the person below it. Zooming in
+            // is what makes the screen readable on a phone.
+            let side: f64 = 0.018
+            let w = 1.0 - 2.0 * side / c.aspect
+            let h = w * c.aspect / std.num.max(source_aspect, 0.01)
+            let low = std.num.min(h, 1.0 - 2.0 * side)
+            let x = side / c.aspect
+            if c.cam_on == 0i32 || low > 0.7 { return Plan { frame: centred(source_aspect, Box { x, y: side, w, h: 1.0 - 2.0 * side }, c.aspect), cam: put, radius: round, shadow: 0.0, cam_radius: c.cam_radius } }
+            let face = std.num.min(1.0 - low - side * 3.0, 0.46)
+            let top = (1.0 - low - face - side) / 2.0
+            Plan { frame: Box { x, y: top, w, h: low }, cam: Box { x, y: top + low + side, w, h: face }, radius: round, shadow: 0.0, cam_radius: round }
+        }
+        _ => {
+            if c.padding <= 0.0 { return Plan { frame: all, cam: put, radius: 0.0, shadow: 0.0, cam_radius: c.cam_radius } }
+            Plan { frame: centred(source_aspect, inset(all, std.num.clamp(c.padding, 0.0, 0.25), c.aspect), c.aspect), cam: put, radius: c.radius, shadow: c.shadow, cam_radius: c.cam_radius }
+        }
+    }
+}
+
+/// Seconds for a layout to change.
+const SHIFT: f64 = 0.55
+/// How long the cursor may rest on the webcam before the webcam moves.
+const DWELL: f64 = 0.35
+
+priv fn follow(mut v: [Value; 4], b: Box, first: bool, dt: f64) {
+    let to = [b.x, b.y, b.w, b.h]
+    for k in 0..4 { if first { v[k] = rest(to[k]) } else { chase(mut v[k], to[k], SHIFT, dt) } }
+}
+
+priv fn hit(b: Box, x: f64, y: f64, by: f64) -> bool { x > b.x - by && x < b.x + b.w + by && y > b.y - by && y < b.y + b.h + by }
+
+/// The webcam's box in one of the corners: 1 bottom right, 2 bottom left, 3 top right, 4 top left.
+priv fn corner(n: i32, b: Box, canvas: f64) -> Box {
+    let my: f64 = 0.035
+    let mx = my / canvas
+    Box { x: if n == 1i32 || n == 3i32 { 1.0 - b.w - mx } else { mx }, y: if n <= 2i32 { 1.0 - b.h - my } else { my }, w: b.w, h: b.h }
+}
+
+/// Moves the webcam out of the way when the cursor works underneath it.
+priv fn dodge(mut d: Director, c: Config, i: Input, put: Box) -> Box {
+    if c.cam_x != d.put_x || c.cam_y != d.put_y { d.put_x = c.cam_x; d.put_y = c.cam_y; d.corner = 0i32; d.dodge_at = -100.0 }
+    if c.cam_smart == 0i32 || c.cam_on == 0i32 || c.locked != 0i32 || !(c.layout == FULL || c.layout == FLOATING) { d.corner = 0i32; return put }
+    let now = if d.corner == 0i32 { put } else { corner(d.corner, put, c.aspect) }
+    // The cursor in canvas units, through the view as it is now.
+    let (w, h) = base(d, c, i)
+    let x = d.frame[0].at + (d.left.at + i.x * w * d.zoom.at) * d.frame[2].at
+    let y = d.frame[1].at + (d.top.at + i.y * h * d.zoom.at) * d.frame[3].at
+    if !hit(now, x, y, 0.015) { d.covered = -1.0; return now }
+    if d.covered < 0.0 { d.covered = d.time }
+    if d.time - d.covered < DWELL || d.time - d.dodge_at < std.num.max(c.cam_rest, 1.0) { return now }
+    // The farthest corner that is free and doesn't hide the shortcuts.
+    let best = 0i32
+    let far = 0.0
+    for n in 1i32..5i32 {
+        if (c.keys_at == 1i32 && n == 2i32) { continue }
+        let b = corner(n, put, c.aspect)
+        let (dx, dy) = ((b.x + b.w / 2.0 - x) * c.aspect, b.y + b.h / 2.0 - y)
+        let away = dx * dx + dy * dy
+        if away > far { far = away; best = n }
+    }
+    d.corner = best
+    d.dodge_at = d.time
+    d.covered = -1.0
+    corner(best, put, c.aspect)
+}
+
+priv fn arrange(mut d: Director, c: Config, i: Input, dt: f64, first: bool) {
+    let p = plan(c, i.source_aspect)
+    follow(mut d.frame, p.frame, first, dt)
+    let put = Box { x: c.cam_x, y: c.cam_y, w: c.cam_w, h: c.cam_h }
+    let cam = if p.cam == put { dodge(mut d, c, i, put) } else { p.cam }
+    // Dragging has to feel direct, and a webcam that isn't showing needn't travel.
+    let grabbed = d.corner == 0i32 && std.f64.abs(d.cam[2].at - cam.w) < 0.0001 && std.f64.abs(d.cam[3].at - cam.h) < 0.0001 && d.dodge_at < 0.0
+    if first || grabbed || d.cam_alpha.at < 0.02 { for k in 0..4 { d.cam[k] = rest([cam.x, cam.y, cam.w, cam.h][k]) } } else { follow(mut d.cam, cam, false, dt) }
+    let show = if c.cam_on != 0i32 { 1.0 } else { 0.0 }
+    if first { d.radius = rest(p.radius); d.shadow = rest(p.shadow); d.cam_radius = rest(p.cam_radius); d.cam_alpha = rest(show); return }
+    chase(mut d.radius, p.radius, SHIFT, dt)
+    chase(mut d.shadow, p.shadow, SHIFT, dt)
+    chase(mut d.cam_radius, p.cam_radius, SHIFT, dt)
+    chase(mut d.cam_alpha, show, 0.2, dt)
+}

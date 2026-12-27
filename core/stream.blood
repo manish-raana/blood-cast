@@ -1,0 +1,161 @@
+/// The life of one broadcast, as a pure state machine.
+///
+/// `Stream.step` takes what happened and answers with what to do next. It never touches the network
+/// or a clock, so every path through connecting, losing the connection and trying again is tested
+/// without either.
+namespace cast
+
+/// Why a broadcast isn't running.
+@derive(Copy, Eq, Show)
+pub enum Fault {
+    Unreachable
+    TimedOut
+    /// The server answered and said no.
+    Refused
+    /// The server accepted the stream and hung up straight away, which is what a wrong key looks like.
+    KeyRejected
+    Dropped
+    /// This Mac couldn't start its video encoder.
+    Encoder
+    /// The server's certificate can't be trusted.
+    Untrusted
+    Address
+}
+
+/// Whether the same attempt could work a moment later.
+pub fn Fault.can_retry(f: Fault) -> bool {
+    match f { .Unreachable | .TimedOut | .Refused | .Dropped => true, _ => false }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    Idle
+    /// The first connection. Nothing has been sent yet.
+    Connecting { since: f64 }
+    Live
+    /// The connection was lost; the next try starts at `at`.
+    Waiting { at: f64 }
+    /// Trying again.
+    Reconnecting { since: f64 }
+    Failed { why: Fault }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Stream {
+    phase: Phase = .Idle
+    /// Which connection attempt is current. Reports about older ones are ignored.
+    attempt: u32 = 0u32
+    /// Failed tries since the connection was last steady.
+    tries: u32 = 0u32
+    /// When viewers first got a picture, and when this connection came up.
+    started: f64 = 0.0
+    up: f64 = 0.0
+    /// Seconds this broadcast is held back. A connection carries nothing for that long.
+    delay: f64 = 0.0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Start
+    Stop
+    /// The connection asked for by `Order.Connect` got this number.
+    Began { attempt: u32 }
+    Published { attempt: u32 }
+    Broke { attempt: u32, why: Fault }
+    /// Time passing. `stalled` is how long the network has accepted nothing, in seconds.
+    Tick { stalled: f64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Order { Connect, Hangup }
+
+pub const MAX_TRIES: u32 = 10u32
+/// Longest wait between tries.
+pub const MAX_WAIT: f64 = 30.0
+/// A connection this old has proved itself, so the next loss starts counting afresh.
+pub const STEADY: f64 = 20.0
+/// A first connection lost this early was turned away, not interrupted.
+pub const TURNED_AWAY: f64 = 6.0
+pub const CONNECT_LIMIT: f64 = 20.0
+pub const STALL_LIMIT: f64 = 8.0
+
+/// Seconds to wait before try number `tries`: 1, 2, 4, 8, 16, then 30.
+pub fn backoff(tries: u32) -> f64 {
+    let wait: f64 = 1.0
+    for _ in 1u32..std.num.min(tries, 6u32) { wait *= 2.0 }
+    std.num.min(wait, MAX_WAIT)
+}
+
+/// Whether a broadcast is on or being set up, so its settings can't change.
+pub fn Stream.is_busy(s: Stream) -> bool { match s.phase { .Idle | .Failed { .. } => false, _ => true } }
+pub fn Stream.is_live(s: Stream) -> bool { s.phase == .Live }
+pub fn Stream.is_retrying(s: Stream) -> bool { match s.phase { .Waiting { .. } | .Reconnecting { .. } => true, _ => false } }
+
+/// Seconds since viewers first got a picture. Short gaps while reconnecting count.
+pub fn Stream.elapsed(s: Stream, now: f64) -> f64 {
+    if s.started > 0.0 && s.is_busy() { std.num.max(now - s.started, 0.0) } else { 0.0 }
+}
+
+priv fn lost(mut s: Stream, why: Fault, now: f64) {
+    if s.started == 0.0 || !why.can_retry() { s.phase = .Failed { why }; return }
+    if s.phase == .Live && s.tries == 0u32 && s.up == s.started && now - s.up < TURNED_AWAY + s.delay && why == .Dropped { s.phase = .Failed { why: .KeyRejected }; return }
+    if s.phase == .Live && now - s.up >= STEADY { s.tries = 0u32 }
+    if s.tries >= MAX_TRIES { s.phase = .Failed { why }; return }
+    s.tries += 1u32
+    s.phase = .Waiting { at: now + backoff(s.tries) }
+}
+
+pub fn Stream.step(mut s: Stream, e: Event, now: f64) -> Option<Order> {
+    match e {
+        .Start => {
+            if s.is_busy() { return .None }
+            s = Stream { phase: .Connecting { since: now }, attempt: s.attempt, delay: s.delay }
+            .Some(.Connect)
+        }
+        .Stop => {
+            let was = s.is_busy()
+            s = Stream { attempt: s.attempt }
+            if was { .Some(.Hangup) } else { .None }
+        }
+        .Began { attempt } => { s.attempt = attempt; .None }
+        .Published { attempt } => {
+            if attempt != s.attempt { return .None }
+            match s.phase {
+                .Connecting { .. } | .Reconnecting { .. } => {
+                    s.phase = .Live
+                    s.up = now
+                    if s.started == 0.0 { s.started = now }
+                }
+                _ => {}
+            }
+            .None
+        }
+        .Broke { attempt, why } => {
+            if attempt != s.attempt { return .None }
+            match s.phase {
+                .Connecting { .. } | .Reconnecting { .. } | .Live => { lost(mut s, why, now); .Some(.Hangup) }
+                _ => .None
+            }
+        }
+        .Tick { stalled } => match s.phase {
+            .Waiting { at } => {
+                if now < at { return .None }
+                s.phase = .Reconnecting { since: now }
+                .Some(.Connect)
+            }
+            .Connecting { since } | .Reconnecting { since } => {
+                if now - since < CONNECT_LIMIT { return .None }
+                lost(mut s, .TimedOut, now)
+                .Some(.Hangup)
+            }
+            .Live => {
+                if stalled < STALL_LIMIT { return .None }
+                // Past the point where a dropped connection could mean a wrong key.
+                if now - s.up < TURNED_AWAY + s.delay { return .None }
+                lost(mut s, .Dropped, now)
+                .Some(.Hangup)
+            }
+            _ => .None
+        }
+    }
+}

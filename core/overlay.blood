@@ -1,0 +1,45 @@
+/// The webcam picture's place on the stream. Positions are fractions of the picture, so they mean
+/// the same in the preview and on air at any size.
+namespace cast
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Shape { Circle, Rounded }
+@derive(Copy, Eq, Show, std.Json)
+pub enum Scale { Small, Medium, Large }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Overlay {
+    /// The middle.
+    x: f32 = 1.0
+    y: f32 = 1.0
+    shape: Shape = .Circle
+    scale: Scale = .Medium
+    mirror: bool = true
+}
+
+@derive(Copy, Eq, Show)
+pub struct Area { x: f32, y: f32, w: f32, h: f32 }
+
+/// The usual picture's shape, and how close to its edge the webcam may go.
+pub const WIDE: f32 = 16.0 / 9.0
+pub const TALL: f32 = 9.0 / 16.0
+const EDGE: f32 = 0.035
+
+/// The part of a picture of shape `aspect` that the webcam covers, kept inside it.
+pub fn Overlay.area(o: Overlay, aspect: f32) -> Area {
+    let part: f32 = match o.scale { .Small => 0.2, .Medium => 0.28, .Large => 0.4 }
+    // In a tall picture the width is what limits it.
+    let h = if aspect < 1.0 { part * aspect * 1.4 } else { part }
+    let w = if o.shape == .Circle { h / aspect } else { h * (4.0 / 3.0) / aspect }
+    let room_x = EDGE / aspect
+    Area { x: std.num.clamp(o.x - w / 2.0, room_x, 1.0 - w - room_x), y: std.num.clamp(o.y - h / 2.0, EDGE, 1.0 - h - EDGE), w, h }
+}
+
+/// Corner radius as a fraction of the webcam picture's height.
+pub fn Overlay.radius(o: Overlay) -> f32 { if o.shape == .Circle { 0.5 } else { 0.1 } }
+
+/// `o` with its middle at a point, or as near as it fits.
+pub fn Overlay.at(o: Overlay, x: f32, y: f32, aspect: f32) -> Overlay {
+    let a = Overlay { x, y, ..o }.area(aspect)
+    Overlay { x: a.x + a.w / 2.0, y: a.y + a.h / 2.0, ..o }
+}

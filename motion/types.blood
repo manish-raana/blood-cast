@@ -1,0 +1,129 @@
+/// What goes in and out of the director. The structs are C structs: `blood build --emit-header` writes
+/// them into `motion.h` for the Swift side, and the app fills in `Config` directly.
+///
+/// Three kinds of coordinates, all from the top left:
+///  - source: 0 to 1 across the shared display or window
+///  - frame:  0 to 1 across the box on the stream that the source is shown in
+///  - canvas: 0 to 1 across the whole stream picture. Radii are shares of the canvas height.
+namespace motion
+
+pub const OFF: i32 = 0i32
+pub const CLICK: i32 = 1i32
+pub const FOLLOW: i32 = 2i32
+pub const DEVELOPER: i32 = 3i32
+
+pub const FULL: i32 = 0i32
+pub const FLOATING: i32 = 1i32
+pub const FACECAM: i32 = 2i32
+pub const SIDE: i32 = 3i32
+pub const PRESENTER: i32 = 4i32
+pub const VERTICAL: i32 = 5i32
+
+pub const MIN_ZOOM: f64 = 1.2
+pub const MAX_ZOOM: f64 = 3.0
+
+/// What the person chose. Changes glide in.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Config {
+    /// Width over height of the stream picture.
+    aspect: f64 = 1.7777777777777777
+    zoom: f64 = 1.6
+    /// Seconds.
+    zoom_in: f64 = 0.35
+    zoom_out: f64 = 0.5
+    hold: f64 = 2.5
+    /// Follow mode: how much of the view the cursor may cross before the view moves, 0 to 0.9.
+    dead_zone: f64 = 0.5
+    /// Seconds the drawn cursor takes to catch up. 0 is exact.
+    cursor_lag: f64 = 0.0
+    /// Seconds without movement until the cursor fades. 0 is never.
+    cursor_idle: f64 = 0.0
+    /// Empty space around the screen, as a share of the canvas height, and the screen's corners.
+    padding: f64 = 0.0
+    radius: f64 = 0.0
+    shadow: f64 = 0.0
+    /// Seconds a shortcut stays on screen.
+    keys_hold: f64 = 1.5
+    /// The webcam's box where the person put it, and its corners.
+    cam_x: f64 = 0.0
+    cam_y: f64 = 0.0
+    cam_w: f64 = 0.0
+    cam_h: f64 = 0.0
+    cam_radius: f64 = 0.0
+    /// Seconds the webcam stays put after it moved out of the way.
+    cam_rest: f64 = 8.0
+    zoom_mode: i32 = 0i32
+    layout: i32 = 0i32
+    cam_on: i32 = 0i32
+    cam_smart: i32 = 0i32
+    /// Keeps the view exactly where it is.
+    locked: i32 = 0i32
+    /// Where shortcuts appear: 0 bottom middle, 1 bottom left, 2 top middle.
+    keys_at: i32 = 0i32
+}
+
+/// What happened since the last frame. Key presses are only counted, never named.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Input {
+    /// Seconds on any steady clock.
+    time: f64 = 0.0
+    /// Width over height of the source.
+    source_aspect: f64 = 1.7777777777777777
+    /// The cursor in source coordinates. It may be outside.
+    x: f64 = 0.5
+    y: f64 = 0.5
+    /// Where the newest press landed.
+    press_x: f64 = 0.0
+    press_y: f64 = 0.0
+    /// The text cursor, when the front app tells where it is.
+    caret_x: f64 = 0.0
+    caret_y: f64 = 0.0
+    presses: i32 = 0i32
+    down: i32 = 0i32
+    scrolls: i32 = 0i32
+    keys: i32 = 0i32
+    has_caret: i32 = 0i32
+    /// 1 when a shortcut that may be shown was just pressed.
+    shortcut: i32 = 0i32
+}
+
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Box { x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0 }
+
+/// A ring that spreads from a press. `age` goes from 0 to 1; 1 and above is over.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Ripple { x: f64 = 0.0, y: f64 = 0.0, age: f64 = 1.0 }
+
+/// How to draw one frame.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Frame {
+    /// The screen's box on the canvas.
+    frame: Box = Box {}
+    /// The whole source, in frame coordinates. Larger than 1 when zoomed in.
+    content: Box = Box {}
+    cam: Box = Box {}
+    radius: f64 = 0.0
+    shadow: f64 = 0.0
+    cam_radius: f64 = 0.0
+    cam_alpha: f64 = 0.0
+    zoom: f64 = 1.0
+    /// In source coordinates.
+    cursor_x: f64 = 0.0
+    cursor_y: f64 = 0.0
+    cursor_alpha: f64 = 1.0
+    /// 1, or a little less while the button is down.
+    cursor_scale: f64 = 1.0
+    ripples: [Ripple; 4] = [Ripple {}; 4]
+    /// The middle of the shortcut on the canvas, and how much of it shows.
+    keys_x: f64 = 0.5
+    keys_y: f64 = 0.9
+    keys_alpha: f64 = 0.0
+    /// 1 while anything moves by itself, so an unchanged picture needn't be drawn again.
+    moving: i32 = 0i32
+    unused: i32 = 0i32
+}

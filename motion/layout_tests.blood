@@ -1,0 +1,133 @@
+namespace motion
+
+fn whole(b: Box) -> bool { b.x >= -0.000001 && b.y >= -0.000001 && b.x + b.w <= 1.000001 && b.y + b.h <= 1.000001 && b.w > 0.01 && b.h > 0.01 }
+fn apart(a: Box, b: Box) -> bool { a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y }
+
+/// Plays `seconds` of the same input.
+fn play(mut d: Director, c: Config, mut i: Input, seconds: f64) -> Frame {
+    let f = Frame {}
+    for _ in 0..(seconds * 60.0).to_u64() { i.time += 1.0 / 60.0; f = direct(mut d, c, i) }
+    f
+}
+
+test "every layout keeps the screen whole, unstretched and inside the picture" {
+    for layout in 0i32..6i32 {
+        for source in [1.777777f64, 1.54, 1.0, 0.7] {
+            for cam in 0i32..2i32 {
+                let wide = if layout == VERTICAL { 9.0 / 16.0 } else { 16.0 / 9.0 }
+                let c = Config { aspect: wide, layout, cam_on: cam, cam_x: 0.8, cam_y: 0.7, cam_w: 0.15, cam_h: 0.26 }
+                let p = plan(c, source)
+                assert whole(p.frame) && whole(p.cam)
+                // The plain full screen shows bars instead; the others fit the source exactly.
+                if layout != FULL { assert std.f64.abs(p.frame.w * wide / p.frame.h - source) < 0.001 }
+                if cam == 1i32 && (layout == SIDE || layout == VERTICAL) { assert layout == VERTICAL && source < 0.9 || apart(p.frame, p.cam) }
+            }
+        }
+    }
+}
+
+test "padding shrinks the screen in the plain layout and no padding fills the picture" {
+    let none = plan(Config {}, 1.777777)
+    assert none.frame == Box { w: 1.0, h: 1.0 } && none.radius == 0.0
+    let some = plan(Config { padding: 0.08, radius: 0.02, shadow: 0.4 }, 1.7777777777777777)
+    assert std.f64.abs(some.frame.y - 0.08) < 0.0001 && std.f64.abs(some.frame.h - 0.84) < 0.0001 && some.radius == 0.02
+}
+
+test "changing the layout glides and settles" {
+    let c = Config { cam_on: 1i32, cam_x: 0.8, cam_y: 0.7, cam_w: 0.15, cam_h: 0.26 }
+    let d = Director {}
+    let i = Input { time: 5.0 }
+    let f = direct(mut d, c, i)
+    assert f.frame == Box { w: 1.0, h: 1.0 } && f.cam_alpha == 1.0
+    c.layout = SIDE
+    let goal = plan(c, i.source_aspect)
+    let most = 0.0
+    for _ in 0..90 {
+        i.time += 1.0 / 60.0
+        let next = direct(mut d, c, i)
+        most = std.num.max(most, std.f64.abs(next.frame.w - f.frame.w))
+        f = next
+    }
+    assert most < 0.05
+    assert std.f64.abs(f.frame.w - goal.frame.w) < 0.001 && std.f64.abs(f.cam.x - goal.cam.x) < 0.001
+}
+
+test "the webcam steps aside once, then stays for a while" {
+    let c = Config { cam_on: 1i32, cam_smart: 1i32, cam_x: 0.85, cam_y: 0.7, cam_w: 0.13, cam_h: 0.23, cam_rest: 8.0 }
+    let d = Director {}
+    let i = Input { time: 5.0, x: 0.2, y: 0.2 }
+    let f = direct(mut d, c, i)
+    assert f.cam.x == 0.85
+    // Passing over it is no reason to move.
+    i.x = 0.9; i.y = 0.8
+    f = play(mut d, c, mut i, 0.2)
+    i.x = 0.5
+    f = play(mut d, c, mut i, 0.5)
+    assert f.cam.x == 0.85
+    i.x = 0.9
+    f = play(mut d, c, mut i, 1.5)
+    assert f.cam.x < 0.1 && f.cam.y < 0.1
+    // Chasing it doesn't make it run.
+    i.x = 0.08; i.y = 0.12
+    f = play(mut d, c, mut i, 3.0)
+    assert f.cam.x < 0.1 && f.cam.y < 0.1
+    f = play(mut d, c, mut i, 6.0)
+    assert f.cam.x > 0.5
+    // Dragging it is the last word.
+    c.cam_x = 0.4
+    f = play(mut d, c, mut i, 1.5)
+    assert std.f64.abs(f.cam.x - 0.4) < 0.001
+}
+
+test "the drawn cursor is smooth, lands on clicks and fades when idle" {
+    let c = Config { cursor_lag: 0.18, cursor_idle: 2.0 }
+    let d = Director {}
+    let i = Input { time: 5.0, x: 0.2, y: 0.5 }
+    let f = direct(mut d, c, i)
+    i.x = 0.6
+    for _ in 0..3 { i.time += 1.0 / 60.0; f = direct(mut d, c, i) }
+    assert f.cursor_x > 0.2 && f.cursor_x < 0.6
+    for _ in 0..12 { i.time += 1.0 / 60.0; f = direct(mut d, c, i); assert f.cursor_x <= 0.6 }
+    i.presses = 1i32; i.press_x = 0.6; i.press_y = 0.5; i.down = 1i32
+    i.time += 1.0 / 60.0
+    f = direct(mut d, c, i)
+    assert f.ripples[0].x == 0.6 && f.ripples[0].age < 0.05 && std.f64.abs(f.cursor_x - 0.6) < 0.01
+    i.presses = 0i32; i.down = 0i32
+    for _ in 0..40 { i.time += 1.0 / 60.0; f = direct(mut d, c, i) }
+    assert f.ripples[0].age >= 1.0 && f.cursor_alpha > 0.99
+    for _ in 0..150 { i.time += 1.0 / 60.0; f = direct(mut d, c, i) }
+    assert f.cursor_alpha < 0.01
+    i.x = 0.5
+    for _ in 0..12 { i.time += 1.0 / 60.0; f = direct(mut d, c, i) }
+    assert f.cursor_alpha > 0.9
+}
+
+test "only shortcuts are ever shown, never what someone types" {
+    assert caps(8i32, 67u32, true, false, false, false) == ["⌘", "C"]
+    assert caps(35i32, 112u32, true, false, false, true) == ["⇧", "⌘", "P"]
+    assert caps(36i32, 13u32, true, false, false, false) == ["⌘", "return"]
+    assert caps(53i32, 27u32, false, false, false, false) == ["esc"]
+    assert caps(8i32, 67u32, false, true, false, false) == ["⌃", "C"]
+    // Every key without Command or Control, alone or with Shift and Option.
+    for code in 0i32..128i32 {
+        for letter in 0u32..128u32 {
+            assert caps(code, letter, false, false, false, true).is_empty() && caps(code, letter, false, false, true, false).is_empty()
+            if code != 53i32 { assert caps(code, letter, false, false, false, false).is_empty() }
+        }
+    }
+}
+
+test "a shortcut appears at once and leaves after its time" {
+    let c = Config {}
+    let d = Director {}
+    let i = Input { time: 5.0 }
+    let _ = direct(mut d, c, i)
+    i.shortcut = 1i32
+    let _ = play(mut d, c, mut i, 1.0 / 60.0)
+    i.shortcut = 0i32
+    assert play(mut d, c, mut i, 0.2).keys_alpha > 0.95
+    assert play(mut d, c, mut i, 1.2).keys_alpha > 0.99
+    let f = play(mut d, c, mut i, 0.7)
+    assert f.keys_alpha < 0.01
+    assert play(mut d, c, mut i, 0.5).moving == 0i32
+}

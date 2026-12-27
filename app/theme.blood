@@ -1,0 +1,135 @@
+/// Colours, type and the few controls the window is made of.
+namespace bloodcast
+
+pub fn rgb(v: u32) -> ui.Color { ui.Color.from_rgb(v, 1.0) }
+fn tint(v: u32, a: f32) -> ui.Color { ui.Color.from_rgb(v, a) }
+
+const BACK: u32 = 0x161617u32
+const SURFACE: u32 = 0x212123u32
+const RAISED: u32 = 0x2A2A2Du32
+const INK: u32 = 0xF5F5F7u32
+const DIM: u32 = 0x98989Fu32
+const RED: u32 = 0xFF3B30u32
+const RED_HOVER: u32 = 0xFF5147u32
+const GREEN: u32 = 0x30D158u32
+const ORANGE: u32 = 0xFF9F0Au32
+const WHITE: u32 = 0xFFFFFFu32
+
+const REGULAR: u8 = 0u8
+const MEDIUM: u8 = 1u8
+const SEMI: u8 = 2u8
+/// Digits that all have the same width.
+const DIGITS: u8 = 6u8
+
+/// White at `a` over the dark surfaces. Blood blends in linear light, where the same share of white
+/// looks much brighter than the design's numbers mean, so this converts it.
+fn glow(a: f32) -> ui.Color {
+    let under: f32 = 0.11
+    let base = linear(under)
+    tint(WHITE, (linear(under + (1.0f32 - under) * a) - base) / (1.0f32 - base))
+}
+priv fn linear(c: f32) -> f32 { std.f32.pow((c + 0.055f32) / 1.055f32, 2.4f32) }
+
+/// Hairline borders: white at 8%.
+fn line() -> ui.Color { glow(0.08) }
+
+fn font(pt: f32, face: u8) -> ui.Font { ui.Font { size_pt: pt, face, explicit_face: true, line_height: std.f32.round(pt * 1.38) } }
+fn ink(mut v: ui.View<Msg>, pt: f32, face: u8, color: u32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(color)), font: font(pt, face), ..ui.Style.plain() })
+}
+fn say(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, color: u32) { v.text(key, text, ink(mut v, pt, face, color)) }
+fn symbol(mut v: ui.View<Msg>, key: str, name: str, pt: f32, color: u32) {
+    v.system_symbol(key, name, std.f32.round(pt * 1.5), pt, 1u8, .Color { color: rgb(color) })
+    v.decorative()
+}
+fn push(mut v: ui.View<Msg>, key: str) { v.spacer(key, .Fill, .Fixed { pt: 1.0 }) }
+fn space(mut v: ui.View<Msg>, key: str, w: f32, h: f32) { v.spacer(key, .Fixed { pt: w }, .Fixed { pt: h }) }
+fn sides(x: f32, y: f32) -> ui.Insets { ui.Insets { left: x, top: y, right: x, bottom: y } }
+
+/// Hover and state changes take 150 ms.
+fn quick() -> ui.Transition { .Curve(ui.motion.LEAD.enter) }
+
+@derive(Copy, Eq)
+enum Look { Main, Quiet, Bare }
+
+fn surface(look: Look, on: bool) -> ui.Style {
+    let (bg, hover, press) = match look {
+        .Main => (rgb(RED), rgb(RED_HOVER), rgb(0xE0342Au32))
+        .Quiet => (rgb(SURFACE), rgb(RAISED), rgb(0x343438u32))
+        .Bare => (ui.Color.clear(), glow(0.07), glow(0.11))
+    }
+    ui.Style {
+        bg: .Some(bg), hover_bg: .Some(if on { hover } else { bg }), pressed_bg: .Some(if on { press } else { bg }),
+        border_w: if look == .Quiet { 1.0 } else { 0.0 }, border: .Some(line()), radius: 8.0, opacity: if on { 1.0 } else { 0.4 }, transition: quick(), ..ui.Style.plain()
+    }
+}
+
+fn button(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, h: f32, look: Look, on: bool, move msg: Msg) {
+    let c = rgb(if look == .Main { WHITE } else { INK })
+    let st = v.style(ui.Style { color: .Some(c), hover_color: .Some(c), pressed_color: .Some(c), font: ui.Font { align: .Center, ..font(13.0, SEMI) }, pad: sides(14.0, (h - 18.0) / 2.0), ..surface(look, on) })
+    v.button_box(key, label, w, .Fixed { pt: h }, st, if on { move msg } else { .Nothing })
+}
+
+/// A button whose face is drawn by `face` and whose name for VoiceOver is `label`.
+fn pressable(mut v: ui.View<Msg>, key: str, label: str, w: f32, h: f32, look: ui.Style, move msg: Msg, face: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box.fixed(w, h)) { mut v =>
+        let none = ui.Color.clear()
+        let st = v.style(ui.Style { color: .Some(none), hover_color: .Some(none), pressed_color: .Some(none), font: ui.Font { size_pt: 1.0 }, ..look })
+        v.button_box("hit", label, .Fixed { pt: w }, .Fixed { pt: h }, st, move msg)
+        face(mut v)
+    }
+}
+
+fn icon_button(mut v: ui.View<Msg>, key: str, name: str, label: str, size: f32, pt: f32, color: u32, look: Look, move msg: Msg) {
+    pressable(mut v, key, label, size, size, surface(look, true), move msg) { mut v =>
+        v.row("face", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(size, size) }) { mut v => symbol(mut v, "icon", name, pt, color) }
+    }
+}
+
+/// `text` cut to `room` points, with an ellipsis when it doesn't fit.
+fn cut(mut v: ui.View<Msg>, text: str, room: f32, f: ui.Font) -> str {
+    let full = v.measure_text(text, f)
+    if full <= room || room <= 0.0 { return text.clone() }
+    let end = std.num.min((text.len().to_f32() * room / full).to_u64() + 2, text.len())
+    while end > 0 {
+        // Only cut between characters.
+        if end < text.len() && (text.byte(end) & 0xC0u8) == 0x80u8 { end -= 1; continue }
+        let short = "${text[0..end].trim()}…"
+        if v.measure_text(short, f) <= room { return short }
+        end -= 1
+    }
+    "…"
+}
+fn fitted(mut v: ui.View<Msg>, key: str, text: str, room: f32, pt: f32, face: u8, color: u32) {
+    let short = cut(mut v, text, room, font(pt, face))
+    say(mut v, key, short, pt, face, color)
+}
+
+/// A choice between a few words.
+fn segments(mut v: ui.View<Msg>, key: str, labels: [str], chosen: u64, w: f32, pick: |u64| -> Msg) {
+    let track = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(rgb(BACK)), radius: 8.0, ..ui.Style.plain() })
+    v.row(key, ui.Box { style: track, pad: sides(2.0, 2.0), gap: 2.0, ..ui.Box.fixed(w, 30.0) }) { mut v =>
+        let each = (w - 4.0 - 2.0 * (labels.len().to_f32() - 1.0)) / labels.len().to_f32()
+        for i in 0..labels.len() {
+            let on = i == chosen
+            let c = rgb(if on { INK } else { DIM })
+            let st = v.style(ui.Style { bg: .Some(if on { rgb(0x3A3A3Eu32) } else { ui.Color.clear() }), hover_bg: .Some(if on { rgb(0x3A3A3Eu32) } else { glow(0.05) }), color: .Some(c), hover_color: .Some(rgb(INK)), pressed_color: .Some(rgb(INK)), radius: 6.0, font: ui.Font { align: .Center, ..font(12.0, MEDIUM) }, pad: sides(2.0, 4.0), transition: quick(), ..ui.Style.plain() })
+            v.button_box("s$i", labels[i], .Fixed { pt: each }, .Fixed { pt: 26.0 }, st, pick(i))
+        }
+    }
+}
+
+/// A line in a panel with a switch at its end.
+fn switch_row(mut v: ui.View<Msg>, key: str, label: str, w: f32, on: bool, move msg: Msg) {
+    pressable(mut v, key, "$label, ${if on { "on" } else { "off" }}", w, 32.0, ui.Style { overlay: true, blocks_input: false, ..surface(.Bare, true) }, move msg) { mut v =>
+        v.row("face", ui.Box { align: .Center, pad: sides(8.0, 0.0), ..ui.Box.fixed(w, 32.0) }) { mut v =>
+            say(mut v, "label", label, 13.0, REGULAR, INK)
+            push(mut v, "push")
+            let track = v.style(ui.Style { bg: .Some(rgb(if on { GREEN } else { 0x48484Cu32 })), radius: 9.0, transition: quick(), animate: true, ..ui.Style.plain() })
+            v.row("track", ui.Box { style: track, pad: ui.Insets { left: if on { 14.0 } else { 2.0 }, top: 2.0, right: 2.0, bottom: 2.0 }, ..ui.Box.fixed(30.0, 18.0) }) { mut v =>
+                let thumb = v.style(ui.Style { bg: .Some(rgb(WHITE)), radius: 7.0, animate: true, transition: quick(), ..ui.Style.plain() })
+                v.rect("thumb", ui.Box { style: thumb, ..ui.Box.fixed(14.0, 14.0) })
+            }
+        }
+    }
+}

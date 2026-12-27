@@ -1,0 +1,284 @@
+/// Everything that opens over the window: the source picker and the small menus.
+namespace bloodcast
+
+priv fn panels(a: App, mut v: ui.View<Msg>) {
+    if a.panel == .None { return }
+    // Anywhere outside an open panel closes it.
+    let dark = a.panel == .Sources || a.panel == .Edit || a.panel == .Quit || a.panel == .Apps
+    let shade = ui.Color.from_rgb(0x000000u32, if dark { 0.45 } else { 0.0 })
+    let none = ui.Color.clear()
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(shade), hover_bg: .Some(shade), pressed_bg: .Some(shade), color: .Some(none), hover_color: .Some(none), pressed_color: .Some(none), fade_enter: true, transition: quick(), ..ui.Style.plain() })
+    v.button_box("veil", "Close panel", .Fill, .Fill, veil, .Open { panel: .None })
+    let up = BELOW + FOOT + GAP + BAR + 6.0
+    match a.panel {
+        .None => {}
+        .Sources => sheet(mut v, 580.0, 388.0) { mut v => sources(a, mut v) }
+        .Edit => sheet(mut v, 400.0, 0.0) { mut v => edit(a, mut v) }
+        .Quit => sheet(mut v, 330.0, 0.0) { mut v => quit(a, mut v) }
+        .Camera => pop(mut v, camera_x(), up, 260.0) { mut v => camera_menu(a, mut v) }
+        .Mic => pop(mut v, mic_x(), up, 260.0) { mut v => mic_menu(a, mut v) }
+        .Destinations => pop(mut v, SIDE, BELOW + FOOT + 6.0, 260.0) { mut v => destinations(a, mut v) }
+        .Quality => pop(mut v, SIDE + DESTINATION_W + 8.0, BELOW + FOOT + 6.0, 230.0) { mut v => qualities(a, mut v) }
+        .Effects => pop(mut v, effects_x(a), up, EFFECTS_W) { mut v => effects_menu(a, mut v) }
+        .More => v.col("place", ui.Box { justify: .End, pad: ui.Insets { left: effects_x(a), bottom: up }, ..ui.Box.fill() }) { mut v => card(mut v, EFFECTS_W, std.num.min(a.win_h - up - 12.0, 460.0)) { mut v => more_menu(a, mut v) } }
+        .Recording => pop(mut v, SIDE + DESTINATION_W + QUALITY_W + 16.0, BELOW + FOOT + 6.0, 280.0) { mut v => recording_menu(a, mut v) }
+        .Apps => sheet(mut v, 388.0, 388.0) { mut v => apps_sheet(a, mut v) }
+        .Settings => {
+            v.row("place", ui.Box { justify: .End, pad: ui.Insets { top: HEAD - 2.0, right: 12.0 }, ..ui.Box.fill() }) { mut v =>
+                // Everything fits the smallest window, except together with the note about the shortcut.
+                if a.shortcut_taken && a.win_h < 530.0 { card(mut v, 290.0, a.win_h - HEAD - 10.0) { mut v => v.scroll("all", ui.Box { gap: 1.0, ..ui.Box.fill() }) { mut v => settings(a, mut v) } } }
+                else { card(mut v, 290.0, 0.0) { mut v => settings(a, mut v) } }
+            }
+        }
+    }
+}
+
+priv fn card(mut v: ui.View<Msg>, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    // `blocks_input` keeps a click on the panel itself from reaching the veil.
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(SURFACE)), border_w: 1.0, border: .Some(glow(0.12)), radius: 12.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.4, fade_enter: true, transition: quick(), ..ui.Style.plain() })
+    v.col("card", ui.Box { w: .Fixed { pt: w }, h: if h > 0.0 { .Fixed { pt: h } } else { .Hug }, style: st, pad: sides(6.0, 6.0), gap: 1.0 }) { mut v => body(mut v) }
+}
+priv fn sheet(mut v: ui.View<Msg>, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.row("place", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => card(mut v, w, h, body) }
+}
+/// A menu above a control that starts `x` from the left and `up` from the bottom.
+priv fn pop(mut v: ui.View<Msg>, x: f32, up: f32, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col("place", ui.Box { justify: .End, pad: ui.Insets { left: x, bottom: up }, ..ui.Box.fill() }) { mut v => card(mut v, w, 0.0, body) }
+}
+
+/// One line of a menu, ticked when it is the current choice.
+priv fn choice(mut v: ui.View<Msg>, key: str, label: str, detail: str, w: f32, on: bool, move msg: Msg) {
+    pressable(mut v, key, label, w, 32.0, surface(.Bare, true), move msg) { mut v =>
+        v.row("face", ui.Box { gap: 8.0, align: .Center, pad: sides(8.0, 0.0), ..ui.Box.fixed(w, 32.0) }) { mut v =>
+            if on { symbol(mut v, "tick", "checkmark", 10.0, INK) } else { space(mut v, "tick", 15.0, 1.0) }
+            let small = v.measure_text(detail, font(12.0, REGULAR))
+            fitted(mut v, "label", label, w - 56.0 - small, 13.0, REGULAR, INK)
+            push(mut v, "push")
+            if !detail.is_empty() { say(mut v, "detail", detail, 12.0, REGULAR, DIM) }
+        }
+    }
+}
+priv fn heading(mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, ui.Box { pad: ui.Insets { left: 8.0, top: 8.0, bottom: 6.0 } }) { mut v => say(mut v, "text", text, 11.0, MEDIUM, DIM) }
+}
+priv fn rule(mut v: ui.View<Msg>, key: str) {
+    v.col(key, ui.Box { pad: sides(8.0, 5.0) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(line()), ..ui.Style.plain() })
+        v.rect("line", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+    }
+}
+
+priv fn camera_menu(a: App, mut v: ui.View<Msg>) {
+    let w = 248.0
+    let any = false
+    for i in 0..a.devices.len() {
+        let d = a.devices[i]
+        if !d.video { continue }
+        any = true
+        choice(mut v, "d$i", d.name, "", w, a.settings.camera_on && d.id == a.settings.camera, .PickCamera { id: d.id.clone() })
+    }
+    if !any { heading(mut v, "none", "No camera is connected") }
+    rule(mut v, "rule")
+    let o = a.settings.overlay
+    v.col("looks", ui.Box { gap: 8.0, pad: ui.Insets { left: 6.0, top: 4.0, right: 6.0, bottom: 4.0 } }) { mut v =>
+        segments(mut v, "shape", ["Circle", "Rounded"], if o.shape == .Circle { 0 } else { 1 }, 236.0, { i => .Shape { shape: if i == 0 { .Circle } else { .Rounded } } })
+        segments(mut v, "size", ["Small", "Medium", "Large"], match o.scale { .Small => 0, .Medium => 1, .Large => 2 }, 236.0, { i => .Size { scale: if i == 0 { .Small } else if i == 1 { .Medium } else { .Large } } })
+    }
+    switch_row(mut v, "mirror", "Mirror", w, o.mirror, .Mirror)
+    let e = a.settings.effects
+    switch_row(mut v, "border", "Border", w, e.cam_border, .Effects { to: cast.Effects { cam_border: !e.cam_border, ..e.clone() } })
+    switch_row(mut v, "shadow", "Shadow", w, e.cam_shadow, .Effects { to: cast.Effects { cam_shadow: !e.cam_shadow, ..e.clone() } })
+    switch_row(mut v, "smart", "Move out of my way", w, e.cam_smart, .Effects { to: cast.Effects { cam_smart: !e.cam_smart, ..e.clone() } })
+    onward(mut v, "effects", "Blur background…", "macOS", w, .CameraEffects)
+}
+
+priv fn mic_menu(a: App, mut v: ui.View<Msg>) {
+    let any = false
+    for i in 0..a.devices.len() {
+        let d = a.devices[i]
+        if d.video { continue }
+        any = true
+        choice(mut v, "d$i", d.name, "", 248.0, a.settings.mic_on && d.id == a.settings.mic, .PickMic { id: d.id.clone() })
+    }
+    if !any { heading(mut v, "none", "No microphone is connected") }
+    if a.settings.mic_on { rule(mut v, "rule"); choice(mut v, "off", "Turn Off", "", 248.0, false, .MicOnOff) }
+}
+
+priv fn qualities(a: App, mut v: ui.View<Msg>) {
+    let p = (a.settings.destination() ?? cast.Destination { platform: .Custom }).platform
+    for q in cast.QUALITIES { choice(mut v, q.label(), q.label(), cast.bitrate(cast.plan_for(p, q).video_kbps.to_u32()), 218.0, q == a.settings.quality, .PickQuality { quality: q }) }
+}
+
+priv fn destinations(a: App, mut v: ui.View<Msg>) {
+    for i in 0..a.settings.destinations.len() {
+        let d = a.settings.destinations[i]
+        v.row("row$i", ui.Box { align: .Center, h: .Fixed { pt: 32.0 } }) { mut v =>
+            let title = d.title()
+            choice(mut v, "pick", title, if title == d.platform.label() { "" } else { d.platform.label() }, 216.0, d.id == a.settings.chosen, .PickDestination { id: d.id.clone() })
+            icon_button(mut v, "edit", "pencil", "Edit $title", 30.0, 12.0, DIM, .Bare, .EditDestination { id: d.id.clone() })
+        }
+    }
+    rule(mut v, "rule")
+    pressable(mut v, "new", "Add destination", 248.0, 32.0, surface(.Bare, true), .NewDestination) { mut v =>
+        v.row("face", ui.Box { gap: 8.0, align: .Center, pad: sides(8.0, 0.0), ..ui.Box.fixed(248.0, 32.0) }) { mut v =>
+            symbol(mut v, "icon", "plus", 10.0, INK)
+            say(mut v, "text", "Add Destination…", 13.0, REGULAR, INK)
+        }
+    }
+}
+
+priv fn field(mut v: ui.View<Msg>, key: str, label: str, hint: str, f: ui.TextField, w: ui.Sizing, wrong: bool, send: |move ui.FieldChange| -> Msg) {
+    let st = v.style(ui.Style { bg: .Some(rgb(BACK)), color: .Some(rgb(if f.value.is_empty() { 0x6E6E73u32 } else { INK })), caret_ink: .Some(rgb(INK)), radius: 8.0, border_w: 1.0, border: .Some(if wrong { rgb(RED) } else { line() }), pad: sides(10.0, 7.0), font: font(13.0, REGULAR), transition: quick(), ..ui.Style.plain() })
+    v.text_field(key, if f.value.is_empty() { hint } else { label }, f, ui.FieldSpec { w, h: .Fixed { pt: 34.0 }, style: st }, send)
+}
+
+priv fn edit(a: App, mut v: ui.View<Msg>) {
+    let f = a.form
+    let known = a.settings.destinations.any({ d => d.id == f.id })
+    let w = 364.0
+    v.col("form", ui.Box { gap: 10.0, pad: sides(12.0, 10.0) }) { mut v =>
+        say(mut v, "title", if known { "Edit destination" } else { "Add destination" }, 15.0, SEMI, INK)
+        let at: u64 = 0
+        for i in 0..cast.PLATFORMS.len() { if cast.PLATFORMS[i] == f.platform { at = i } }
+        segments(mut v, "platform", ["X", "YouTube", "Twitch", "Custom"], at, w, { i => .FormPlatform { platform: cast.PLATFORMS[i] } })
+        field(mut v, "name", "Name", "Name (optional)", f.name, .Fill, false, { move change => .FormName { change } })
+        let bad_server = f.problem is .Some(p) && (p == .NoServer || p == .NotRtmp || p == .NoHost || p == .SecretInServer)
+        field(mut v, "server", "Server URL", if f.platform == .X { "Server URL, rtmps://…" } else { "Server URL" }, f.server, .Fill, bad_server, { move change => .FormServer { change } })
+        v.row("secret", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            let bad_key = f.problem is .Some(p) && (p == .NoKey || p == .BadKey)
+            field(mut v, "key", "Stream key", if f.has_key { "Saved in Keychain. Paste to replace" } else { "Stream key" }, f.key, .Fixed { pt: w - 40.0 }, bad_key, { move change => .FormKey { change } })
+            icon_button(mut v, "reveal", if f.reveal { "eye.slash" } else { "eye" }, if f.reveal { "Hide stream key" } else { "Show stream key" }, 34.0, 13.0, DIM, .Bare, .Reveal)
+        }
+        if f.problem is .Some(p) { v.text_box("problem", p.text(), .Fill, .Hug, ink(mut v, 12.0, REGULAR, 0xFF6961u32)) }
+        else if !f.server.value.trim().is_empty() && !cast.is_encrypted(f.server.value) { v.text_box("plain", "rtmp:// isn't encrypted. Use rtmps:// if the service offers it.", .Fill, .Hug, ink(mut v, 12.0, REGULAR, ORANGE)) }
+        else if f.platform == .X { v.text_box("about", "In X Live Studio, add an RTMP source and copy its URL and key. After you start here, press Go Live there.", .Fill, .Hug, ink(mut v, 12.0, REGULAR, DIM)) }
+        v.row("actions", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            if known { icon_button(mut v, "remove", "trash", "Delete this destination", 32.0, 13.0, DIM, .Bare, .RemoveDestination) }
+            if f.platform.key_page() is .Some(_) { button(mut v, "help", "Find My Key", .Hug, 32.0, .Bare, true, .KeyPage) }
+            push(mut v, "push")
+            button(mut v, "cancel", "Cancel", .Hug, 32.0, .Bare, true, .Open { panel: .None })
+            button(mut v, "save", "Save", .Fixed { pt: 72.0 }, 32.0, .Main, true, .SaveForm)
+        }
+    }
+    v.key(.Enter, ui.Mods {}, .SaveForm)
+}
+
+priv fn quit(a: App, mut v: ui.View<Msg>) {
+    let what = if a.stream.is_busy() { "stream" } else { "recording" }
+    v.col("ask", ui.Box { gap: 6.0, pad: sides(12.0, 10.0) }) { mut v =>
+        say(mut v, "title", if a.stream.is_busy() { "You're still streaming" } else { "You're still recording" }, 15.0, SEMI, INK)
+        v.text_box("text", "Quitting ends the $what. If you only hide the window, it goes on, and BloodCast stays in the menu bar.", .Fill, .Hug, ink(mut v, 13.0, REGULAR, DIM))
+        v.row("actions", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { top: 8.0 } }) { mut v =>
+            button(mut v, "end", "End and Quit", .Hug, 32.0, .Bare, true, .QuitNow)
+            push(mut v, "push")
+            button(mut v, "hide", "Hide Window", .Hug, 32.0, .Quiet, true, .HideWindow)
+        }
+    }
+}
+
+priv fn settings(a: App, mut v: ui.View<Msg>) {
+    let w = 278.0
+    heading(mut v, "private", "Privacy mode")
+    let s = a.settings.shortcut
+    let st = v.style(ui.Style { ..surface(.Bare, true) })
+    v.row("shortcut", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: sides(8.0, 0.0), style: st }) { mut v =>
+        say(mut v, "label", "Shortcut", 13.0, REGULAR, INK)
+        push(mut v, "push")
+        let keys = v.style(ui.Style { bg: .Some(rgb(BACK)), radius: 6.0, border_w: 1.0, border: .Some(if a.recording { rgb(RED) } else { line() }), transition: quick(), ..ui.Style.plain() })
+        v.row("keys", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, style: keys, pad: sides(8.0, 0.0) }) { mut v => say(mut v, "text", if a.recording { "Press keys" } else { s.label() }, 12.0, MEDIUM, if a.recording { DIM } else { INK }) }
+    }
+    v.on_input { move e => match e.kind {
+        .Down { .. } => .Send(.Record)
+        .Key { key, repeat } => if a.recording && !repeat { if key is .Escape { .Send(.Record) } else if shortcut_of(key, e.mods) is .Some(shortcut) { .Send(.Recorded { shortcut }) } else { .Pass } } else { .Pass }
+        _ => .Pass
+    } }
+    if a.shortcut_taken { v.col("taken", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 4.0 } }) { mut v => v.text_box("text", "Another app uses this shortcut. Choose a different one.", .Fill, .Hug, ink(mut v, 12.0, REGULAR, ORANGE)) } }
+    let p = a.settings.privacy
+    switch_row(mut v, "screen", "Hide the screen", w, p.screen, .PrivateOptions { screen: !p.screen, camera: p.camera, sound: p.sound })
+    switch_row(mut v, "camera", "Hide the webcam", w, p.camera, .PrivateOptions { screen: p.screen, camera: !p.camera, sound: p.sound })
+    switch_row(mut v, "mic", "Mute the microphone", w, a.settings.private_mic_off, .PrivateMic)
+    switch_row(mut v, "sound", "Mute computer sound", w, p.sound, .PrivateOptions { screen: p.screen, camera: p.camera, sound: !p.sound })
+    v.col("message", ui.Box { pad: sides(8.0, 4.0) }) { mut v => field(mut v, "text", "Message viewers see", "Be right back.", a.message, .Fill, false, { move change => .Message { change } }) }
+    v.row("delay", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, pad: sides(8.0, 0.0) }) { mut v =>
+        say(mut v, "label", "Delay", 13.0, REGULAR, INK)
+        push(mut v, "push")
+        let at: u64 = 0
+        for i in 0..cast.DELAYS.len() { if cast.DELAYS[i] == p.delay { at = i } }
+        // It is fixed while streaming, so then there is nothing to press.
+        if a.stream.is_busy() { say(mut v, "fixed", if p.delay == 0i32 { "Off" } else { "${p.delay} s" }, 13.0, REGULAR, DIM); return }
+        segments(mut v, "seconds", ["Off", "3 s", "4 s", "5 s"], at, 196.0, { i => .Delay { seconds: cast.DELAYS[i] } })
+    }
+    v.col("about", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 4.0 } }) { mut v => v.text_box("text", if a.stream.is_busy() { "Stop the stream to change the delay. What was sent can't be recalled." } else { "Experimental. Viewers see you this much later, and privacy mode discards what wasn't sent yet. What was sent can't be recalled." }, .Fill, .Hug, ink(mut v, 12.0, REGULAR, DIM)) }
+    rule(mut v, "rule")
+    let n = a.settings.protected.len()
+    onward(mut v, "apps", "Protected apps", if n == 0 { "None" } else { "$n" }, w, .Open { panel: .Apps })
+    switch_row(mut v, "floating", "Floating controls while live", w, a.settings.floating, .Floating)
+}
+
+pub fn shortcut_of(key: ui.KeyIn, m: ui.Mods) -> Option<cast.Shortcut> {
+    let .Char { ch } = key else { return .None }
+    let up = if ch >= 97u32 && ch <= 122u32 { ch - 32u32 } else { ch }
+    if !((up >= 65u32 && up <= 90u32) || (up >= 48u32 && up <= 57u32)) { return .None }
+    let letter = std.bytes.Bytes.new()
+    letter.push_byte(up.to_u8())
+    let s = cast.Shortcut { key: letter.to_str() ?? "", control: m.ctrl, option: m.opt, shift: m.shift, command: m.cmd }
+    if s.is_allowed() { .Some(s) } else { .None }
+}
+
+const THUMB_W: f32 = 178.0
+const THUMB_H: f32 = 100.0
+
+priv fn sources(a: App, mut v: ui.View<Msg>) {
+    if a.access.screen != 1i32 { permission(mut v); return }
+    v.row("top", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, pad: ui.Insets { left: 8.0, right: 2.0 } }) { mut v =>
+        segments(mut v, "kinds", ["Displays", "Windows", "Apps"], (a.kind - 1i32).to_u64(), 270.0, { i => .Kind { kind: i.to_i32() + 1i32 } })
+        push(mut v, "push")
+        icon_button(mut v, "close", "xmark", "Close", 30.0, 11.0, DIM, .Bare, .Open { panel: .None })
+    }
+    let some = [s.clone() for s in a.sources if s.kind == a.kind]
+    v.scroll("list", ui.Box { gap: 8.0, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 8.0 }, ..ui.Box.fill() }) { mut v =>
+        if some.is_empty() {
+            v.row("none", ui.Box { h: .Fixed { pt: 200.0 }, align: .Center, justify: .Center }) { mut v => say(mut v, "text", if a.kind == WINDOW { "No windows are open." } else if a.kind == APP { "No apps are open." } else { "No displays found." }, 13.0, REGULAR, DIM) }
+        }
+        for r in 0..(some.len() + 2) / 3 {
+            v.row_at("row", r, ui.Box { gap: 8.0 }) { mut v =>
+                for i in r * 3..std.num.min(r * 3 + 3, some.len()) { source_card(mut v, i, some[i], some[i].kind == a.source.kind && some[i].id == a.source.id) }
+            }
+        }
+    }
+}
+
+priv fn source_card(mut v: ui.View<Msg>, i: u64, s: Source, on: bool) {
+    let w = THUMB_W + 4.0
+    let label = if s.kind == WINDOW && s.app != s.title && !s.app.is_empty() { "${s.app}, ${s.title}" } else { s.title.clone() }
+    let pick: Msg = .Pick { source: Choice { kind: s.kind, id: s.id, title: s.title.clone(), bundle: s.bundle.clone() } }
+    pressable(mut v, "s$i", label, w, THUMB_H + 34.0, surface(.Bare, true), move pick) { mut v =>
+        v.col("face", ui.Box { gap: 5.0, pad: sides(2.0, 2.0), ..ui.Box.fixed(w, THUMB_H + 34.0) }) { mut v =>
+            let frame = v.style(ui.Style { bg: .Some(rgb(BACK)), radius: 7.0, border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { rgb(RED) } else { line() }), clip_children: true, ..ui.Style.plain() })
+            v.row("frame", ui.Box { style: frame, align: .Center, justify: .Center, ..ui.Box.fixed(THUMB_W, THUMB_H) }) { mut v =>
+                if ui.ExternalSlot.new(s.slot) is .Some(slot) {
+                    if s.kind == APP { v.image("icon", ui.Size { w: 56.0, h: 56.0 }, ui.ImageId.external(slot)) } else {
+                        let k = std.num.min((THUMB_W - 4.0) / std.num.max(s.w, 1i64).to_f32(), (THUMB_H - 4.0) / std.num.max(s.h, 1i64).to_f32())
+                        v.image("still", ui.Size { w: s.w.to_f32() * k, h: s.h.to_f32() * k }, ui.ImageId.external(slot))
+                    }
+                }
+            }
+            v.row("name", ui.Box { justify: .Center, w: .Fixed { pt: THUMB_W } }) { mut v => fitted(mut v, "text", s.title, THUMB_W - 12.0, 12.0, if on { MEDIUM } else { REGULAR }, INK) }
+        }
+    }
+}
+
+priv fn permission(mut v: ui.View<Msg>) {
+    v.col("permission", ui.Box { gap: 8.0, align: .Center, justify: .Center, pad: sides(80.0, 20.0), ..ui.Box.fill() }) { mut v =>
+        symbol(mut v, "icon", "rectangle.inset.filled.badge.record", 30.0, DIM)
+        space(mut v, "g", 1.0, 4.0)
+        say(mut v, "title", "Allow screen recording", 15.0, SEMI, INK)
+        v.text_box("text", "Turn on BloodCast under Screen & System Audio Recording, then reopen it. Nothing is recorded or sent until you start a stream.", .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(DIM)), font: ui.Font { align: .Center, ..font(13.0, REGULAR) }, ..ui.Style.plain() }))
+        space(mut v, "g2", 1.0, 6.0)
+        v.row("actions", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+            button(mut v, "allow", "Allow…", .Fixed { pt: 110.0 }, 34.0, .Main, true, .AskAccess { what: SCREEN })
+            button(mut v, "settings", "Open Settings", .Hug, 34.0, .Quiet, true, .AccessSettings { what: SCREEN })
+            button(mut v, "again", "Reopen BloodCast", .Hug, 34.0, .Quiet, true, .Relaunch)
+        }
+    }
+}

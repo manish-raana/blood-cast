@@ -1,0 +1,308 @@
+/// The director: decides, frame by frame, what part of the source viewers see.
+///
+/// It plays the part of a camera operator. It goes in when something is clicked, stays while the
+/// person works there, follows them somewhere else, and goes back out when they rest. Most of the
+/// rules below are about when *not* to move.
+namespace motion
+
+/// How far from the edge of the view a click must be to need no movement, in frame units.
+const CALM: f64 = 0.16
+/// Where a click from outside the calm part ends up: a bit further in, so the next one next to it
+/// doesn't move the view again.
+const INSIDE: f64 = 0.28
+/// Shortest time between two moves to different places. Clicks in between wait, and the last one wins.
+const STEADY: f64 = 0.7
+/// Seconds to glide to another place while zoomed in.
+const PAN: f64 = 0.65
+/// Seconds after a key press during which the mouse is ignored.
+const TYPING: f64 = 1.0
+/// Developer mode rests longer: people read their code before they go on.
+const READING: f64 = 2.4
+/// Going back in this soon after going out means that it left too early.
+const REGRET: f64 = 4.0
+
+/// Everything the director remembers. A flat C struct, so the video thread can own it.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Director {
+    time: f64 = 0.0
+    /// The point in the middle of the view, chasing `want`, in source coordinates.
+    focus_x: Value = Value { at: 0.5 }
+    focus_y: Value = Value { at: 0.5 }
+    want_x: f64 = 0.5
+    want_y: f64 = 0.5
+    /// The content's box in the frame, as shown: left, top and zoom.
+    left: Value = Value {}
+    top: Value = Value {}
+    zoom: Value = Value { at: 1.0 }
+    /// The change of zoom that is under way.
+    from_left: Value = Value {}
+    from_top: Value = Value {}
+    from_zoom: Value = Value { at: 1.0 }
+    goal: f64 = 1.0
+    began: f64 = 0.0
+    lasts: f64 = 0.0
+    /// When the person last did something in view, last typed, and when the view last changed its mind.
+    active: f64 = 0.0
+    typed: f64 = -100.0
+    aimed: f64 = -100.0
+    left_at: f64 = -100.0
+    patience: f64 = 1.0
+    /// A place to go to once the view has been steady long enough.
+    next_x: f64 = 0.0
+    next_y: f64 = 0.0
+    seen_x: f64 = 0.0
+    seen_y: f64 = 0.0
+    down_x: f64 = 0.0
+    down_y: f64 = 0.0
+    /// The drawn cursor.
+    cursor_x: Value = Value {}
+    cursor_y: Value = Value {}
+    cursor_alpha: Value = Value { at: 1.0 }
+    cursor_scale: Value = Value { at: 1.0 }
+    stirred: f64 = 0.0
+    keys_alpha: Value = Value {}
+    keys_at: f64 = -100.0
+    ripples: [Ripple; 4] = [Ripple {}; 4]
+    /// The layout, chasing its goal.
+    frame: [Value; 4] = [Value {}; 4]
+    cam: [Value; 4] = [Value {}; 4]
+    radius: Value = Value {}
+    shadow: Value = Value {}
+    cam_radius: Value = Value {}
+    cam_alpha: Value = Value {}
+    /// The corner the webcam moved to by itself, 1 to 4, or 0 where the person put it.
+    dodge_at: f64 = -100.0
+    covered: f64 = -1.0
+    put_x: f64 = 0.0
+    put_y: f64 = 0.0
+    corner: i32 = 0i32
+    waiting: i32 = 0i32
+    gliding: i32 = 0i32
+    started: i32 = 0i32
+    turn: i32 = 0i32
+    dragging: i32 = 0i32
+}
+
+/// Source size in frame units at zoom 1.
+priv fn base(d: Director, c: Config, i: Input) -> (f64, f64) {
+    let h = std.num.max(d.frame[3].at, 0.0001)
+    fit(i.source_aspect, d.frame[2].at * c.aspect / h)
+}
+
+/// Starts changing the zoom to `goal`, from wherever the view is and however fast it is going.
+priv fn glide(mut d: Director, goal: f64, seconds: f64) {
+    d.from_left = d.left
+    d.from_top = d.top
+    d.from_zoom = d.zoom
+    d.goal = goal
+    d.began = d.time
+    d.lasts = seconds
+    d.gliding = 1i32
+}
+
+/// Zooms in on a point.
+priv fn go_in(mut d: Director, c: Config, x: f64, y: f64) {
+    let z = std.num.clamp(c.zoom, MIN_ZOOM, MAX_ZOOM)
+    if d.goal > 1.0 { return }
+    // Zoomed all the way out there is no focus to glide away from.
+    if d.gliding == 0i32 { d.focus_x = rest(x); d.focus_y = rest(y) }
+    if d.time - d.left_at < REGRET { d.patience = std.num.min(d.patience * 1.5, 2.5) } else if d.time - d.left_at > 20.0 { d.patience = 1.0 }
+    d.want_x = x
+    d.want_y = y
+    d.aimed = d.time
+    d.active = d.time
+    d.waiting = 0i32
+    glide(mut d, z, c.zoom_in)
+}
+
+priv fn go_out(mut d: Director, c: Config) {
+    if d.goal <= 1.0 { return }
+    d.left_at = d.time
+    d.waiting = 0i32
+    glide(mut d, 1.0, c.zoom_out)
+}
+
+/// The smallest move of the view's middle that brings `p` at least `margin` into the view.
+priv fn nudge(want: f64, p: f64, size: f64, margin: f64) -> f64 {
+    let q = place(want, size) + p * size
+    if q < margin { reachable(p + (0.5 - margin) / size, size) } else if q > 1.0 - margin { reachable(p - (0.5 - margin) / size, size) } else { want }
+}
+priv fn in_view(want: f64, p: f64, size: f64, margin: f64) -> bool {
+    let q = place(want, size) + p * size
+    q >= margin && q <= 1.0 - margin
+}
+
+/// Points the view at `x`, `y` with as little movement as possible, or waits until it may move again.
+priv fn aim(mut d: Director, x: f64, y: f64, w: f64, h: f64) {
+    if in_view(d.want_x, x, w, CALM) && in_view(d.want_y, y, h, CALM) { d.waiting = 0i32; return }
+    let near = in_view(d.want_x, x, w, 0.0) && in_view(d.want_y, y, h, 0.0)
+    let to_x = if near { nudge(d.want_x, x, w, INSIDE) } else { reachable(x, w) }
+    let to_y = if near { nudge(d.want_y, y, h, INSIDE) } else { reachable(y, h) }
+    // The edge of the source keeps it from getting any closer.
+    if std.f64.abs(to_x - d.want_x) * w < 0.01 && std.f64.abs(to_y - d.want_y) * h < 0.01 { d.waiting = 0i32; return }
+    if d.time - d.aimed < STEADY { d.next_x = x; d.next_y = y; d.waiting = 1i32; return }
+    d.want_x = to_x
+    d.want_y = to_y
+    d.aimed = d.time
+    d.waiting = 0i32
+}
+
+priv fn inside(i: Input) -> bool { i.x >= 0.0 && i.x <= 1.0 && i.y >= 0.0 && i.y <= 1.0 }
+
+/// Decides where to look.
+priv fn decide(mut d: Director, c: Config, i: Input) {
+    if c.zoom_mode == OFF { go_out(mut d, c); return }
+    if c.locked != 0i32 { d.active = d.time; d.waiting = 0i32; return }
+    let (w1, h1) = base(d, c, i)
+    let zoomed = d.goal > 1.0
+    let (w, h) = (w1 * d.goal, h1 * d.goal)
+    let pressed = i.presses > 0i32 && i.press_x >= 0.0 && i.press_x <= 1.0 && i.press_y >= 0.0 && i.press_y <= 1.0
+    let moved = std.f64.abs(i.x - d.seen_x) + std.f64.abs(i.y - d.seen_y) > 0.004
+    if moved { d.seen_x = i.x; d.seen_y = i.y }
+    if i.keys > 0i32 { d.typed = d.time }
+    let typing = d.time - d.typed < TYPING
+    if pressed { d.down_x = i.press_x; d.down_y = i.press_y }
+    if i.down == 0i32 { d.dragging = 0i32 } else if std.f64.abs(i.x - d.down_x) + std.f64.abs(i.y - d.down_y) > 0.02 { d.dragging = 1i32 }
+
+    // Staying: anything that shows that the person is still busy here.
+    let here = zoomed && in_view(d.want_x, i.x, w, 0.0) && in_view(d.want_y, i.y, h, 0.0)
+    if pressed || i.keys > 0i32 || d.dragging != 0i32 || (i.scrolls > 0i32 && here) || (moved && here && !typing) { d.active = d.time }
+
+    // The caret is the best sign of where code is being written.
+    let caret = c.zoom_mode == DEVELOPER && i.has_caret != 0i32 && i.caret_x >= 0.0 && i.caret_x <= 1.0 && i.caret_y >= 0.0 && i.caret_y <= 1.0
+    if pressed {
+        if zoomed { aim(mut d, i.press_x, i.press_y, w, h) } else { go_in(mut d, c, i.press_x, i.press_y) }
+    } else if c.zoom_mode == DEVELOPER && i.keys > 0i32 {
+        let (x, y) = if caret { (i.caret_x, i.caret_y) } else { (d.down_x, d.down_y) }
+        // Without a caret, typing keeps the view but gives no reason to go anywhere.
+        if caret { if zoomed { aim(mut d, x, y, w, h) } else { go_in(mut d, c, x, y) } }
+        else if !zoomed && inside(i) && d.aimed > 0.0 { go_in(mut d, c, x, y) }
+    } else if d.dragging != 0i32 && zoomed && inside(i) {
+        // A drag pulls the view along at once: its end may be outside.
+        d.want_x = nudge(d.want_x, i.x, w, 0.1)
+        d.want_y = nudge(d.want_y, i.y, h, 0.1)
+        d.waiting = 0i32
+    } else if c.zoom_mode == FOLLOW && moved && inside(i) && !typing {
+        if !zoomed { go_in(mut d, c, i.x, i.y) } else {
+            let margin = (1.0 - std.num.clamp(c.dead_zone, 0.0, 0.9)) / 2.0
+            d.want_x = nudge(d.want_x, i.x, w, margin)
+            d.want_y = nudge(d.want_y, i.y, h, margin)
+            d.active = d.time
+        }
+    }
+    if d.waiting != 0i32 && d.goal > 1.0 && d.time - d.aimed >= STEADY { aim(mut d, d.next_x, d.next_y, w, h) }
+    if d.goal > 1.0 {
+        let z = std.num.clamp(c.zoom, MIN_ZOOM, MAX_ZOOM)
+        if z != d.goal { glide(mut d, z, c.zoom_in) }
+        let stay = c.hold * (if c.zoom_mode == DEVELOPER { READING } else { 1.0 }) * d.patience
+        if d.time - d.active >= stay { go_out(mut d, c) }
+    }
+}
+
+/// Moves the view one frame along.
+priv fn move_view(mut d: Director, c: Config, i: Input, dt: f64) {
+    let (w1, h1) = base(d, c, i)
+    let g = d.goal
+    chase(mut d.focus_x, reachable(d.want_x, w1 * std.num.max(g, 1.0)), PAN, dt)
+    chase(mut d.focus_y, reachable(d.want_y, h1 * std.num.max(g, 1.0)), PAN, dt)
+    let (x1, y1) = (place(d.focus_x.at, w1 * g), place(d.focus_y.at, h1 * g))
+    let u = if d.gliding == 0i32 { 1.0 } else if d.lasts <= 0.0 { 1.0 } else { (d.time - d.began) / d.lasts }
+    if u >= 1.0 {
+        d.gliding = 0i32
+        d.zoom = rest(g)
+        // A side that fits has nowhere to go.
+        if w1 * g <= 1.0 { d.focus_x = rest(0.5) }
+        if h1 * g <= 1.0 { d.focus_y = rest(0.5) }
+        // The speed is what the next change starts from.
+        d.left = Value { at: x1, speed: if w1 * g > 1.0 { 0.0 - d.focus_x.speed * w1 * g } else { 0.0 } }
+        d.top = Value { at: y1, speed: if h1 * g > 1.0 { 0.0 - d.focus_y.speed * h1 * g } else { 0.0 } }
+        return
+    }
+    d.zoom = ease(d.from_zoom, g, u, d.lasts)
+    d.left = ease(d.from_left, x1, u, d.lasts)
+    d.top = ease(d.from_top, y1, u, d.lasts)
+    // Never past an edge that was covered at both ends of the move.
+    d.left.at = covered(d.left.at, w1 * d.zoom.at, w1 * d.from_zoom.at, w1 * g)
+    d.top.at = covered(d.top.at, h1 * d.zoom.at, h1 * d.from_zoom.at, h1 * g)
+}
+priv fn covered(at: f64, size: f64, was: f64, will: f64) -> f64 {
+    if was < 0.99999 || will < 0.99999 { return at }
+    std.num.clamp(at, std.num.min(1.0 - size, 0.0), 0.0)
+}
+
+/// The cursor as it is drawn: smoothed, fading when idle, and a little smaller while pressed.
+priv fn move_cursor(mut d: Director, c: Config, i: Input, dt: f64) {
+    let far = std.f64.abs(i.x - d.cursor_x.at) + std.f64.abs(i.y - d.cursor_y.at)
+    if far > 0.0004 || i.presses > 0i32 || i.down != 0i32 { d.stirred = d.time }
+    // A jump to another display isn't a movement, and neither is one far outside the source.
+    if c.cursor_lag <= 0.0 || far > 0.8 { d.cursor_x = rest(i.x); d.cursor_y = rest(i.y) } else {
+        // Catch up faster around a press, so that the cursor is where the click is.
+        let lag = if i.down != 0i32 || i.presses > 0i32 { c.cursor_lag * 0.35 } else { c.cursor_lag }
+        chase(mut d.cursor_x, i.x, lag, dt)
+        chase(mut d.cursor_y, i.y, lag, dt)
+    }
+    let asleep = c.cursor_idle > 0.0 && d.time - d.stirred > c.cursor_idle
+    chase(mut d.cursor_alpha, if asleep { 0.0 } else { 1.0 }, if asleep { 0.4 } else { 0.15 }, dt)
+    chase(mut d.cursor_scale, if i.down != 0i32 { 0.84 } else { 1.0 }, 0.16, dt)
+    for k in 0..4 { if d.ripples[k].age < 1.0 { d.ripples[k].age += dt / 0.5 } }
+    if i.presses > 0i32 {
+        d.ripples[d.turn.to_u64()] = Ripple { x: i.press_x, y: i.press_y, age: 0.0 }
+        d.turn = (d.turn + 1i32) % 4i32
+    }
+}
+
+/// Shortcuts rise a little as they appear, and leave the same way.
+priv fn move_keys(mut d: Director, c: Config, i: Input, dt: f64) {
+    if i.shortcut != 0i32 { d.keys_at = d.time }
+    let show = d.time - d.keys_at < c.keys_hold
+    chase(mut d.keys_alpha, if show { 1.0 } else { 0.0 }, if show { 0.16 } else { 0.28 }, dt)
+}
+
+/// Whether anything still moves by itself.
+priv fn is_moving(d: Director) -> bool {
+    if d.gliding != 0i32 || d.waiting != 0i32 { return true }
+    for r in d.ripples { if r.age < 1.0 { return true } }
+    for v in [d.focus_x, d.focus_y, d.cursor_x, d.cursor_y, d.cursor_alpha, d.cursor_scale, d.keys_alpha, d.radius, d.shadow, d.cam_radius, d.cam_alpha] { if std.f64.abs(v.speed) > 0.0002 { return true } }
+    for v in d.frame { if std.f64.abs(v.speed) > 0.0002 { return true } }
+    for v in d.cam { if std.f64.abs(v.speed) > 0.0002 { return true } }
+    false
+}
+
+/// Advances to `i.time` and says how to draw that frame.
+pub fn direct(mut d: Director, c: Config, i: Input) -> Frame {
+    let first = d.started == 0i32
+    // A pause, such as a sleeping display, is not a movement to catch up on.
+    let dt = if first { 0.0 } else { std.num.clamp(i.time - d.time, 0.0, 0.25) }
+    if first { d = Director { time: i.time, active: i.time, stirred: i.time, seen_x: i.x, seen_y: i.y, cursor_x: rest(i.x), cursor_y: rest(i.y), started: 1i32 } }
+    d.time = i.time
+    arrange(mut d, c, i, dt, first)
+    decide(mut d, c, i)
+    move_view(mut d, c, i, dt)
+    move_cursor(mut d, c, i, dt)
+    move_keys(mut d, c, i, dt)
+    let (w, h) = base(d, c, i)
+    Frame {
+        frame: Box { x: d.frame[0].at, y: d.frame[1].at, w: d.frame[2].at, h: d.frame[3].at }
+        content: Box { x: d.left.at, y: d.top.at, w: w * d.zoom.at, h: h * d.zoom.at }
+        cam: Box { x: d.cam[0].at, y: d.cam[1].at, w: d.cam[2].at, h: d.cam[3].at }
+        radius: d.radius.at
+        shadow: d.shadow.at
+        cam_radius: d.cam_radius.at
+        cam_alpha: d.cam_alpha.at
+        zoom: d.zoom.at
+        cursor_x: d.cursor_x.at
+        cursor_y: d.cursor_y.at
+        cursor_alpha: d.cursor_alpha.at
+        cursor_scale: d.cursor_scale.at
+        ripples: d.ripples
+        keys_x: if c.keys_at == 1i32 { 0.14 } else { 0.5 }
+        keys_y: (if c.keys_at == 2i32 { 0.1 } else { 0.9 }) + 0.015 * (1.0 - d.keys_alpha.at)
+        keys_alpha: d.keys_alpha.at
+        moving: if is_moving(d) { 1i32 } else { 0i32 }
+    }
+}
+
+/// The C entry point: once per frame, on the video thread. A zeroed `d` starts afresh.
+@export("motion_direct")
+pub fn direct_c(mut d: Director, c: Config, i: Input, mut out: Frame) { out = direct(mut d, c, i) }

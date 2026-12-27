@@ -1,0 +1,35 @@
+/// Saved settings, and stream keys in the macOS Keychain.
+namespace bloodcast
+
+/// The Keychain item's service name; the account is the destination's id.
+const SERVICE: str = "BloodCast stream key"
+
+/// A trial run with its own data folder also gets its own Keychain items.
+fn service() -> str needs { std.sys.Env } { if std.sys.Env.var("BLOODCAST_DATA") is .Some(_) { "$SERVICE (trial)" } else { SERVICE } }
+
+fn data_dir() -> str needs { std.sys.Env } {
+    // Lets tests and trial runs keep away from the real settings.
+    if std.sys.Env.var("BLOODCAST_DATA") is .Some(dir) { return dir.clone() }
+    "${std.sys.Env.var("HOME") ?? "/tmp"}/Library/Application Support/BloodCast"
+}
+
+pub fn load_settings() -> cast.Settings needs { std.sys.Env, std.sys.Fs } {
+    try { cast.read_settings(std.sys.Fs.read_text("${data_dir()}/settings.json")?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => cast.Settings {} }
+}
+
+pub fn save_settings(s: cast.Settings) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = data_dir()
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic("$dir/settings.json", std.bytes.of_str(std.json.encode(s)))?
+}
+
+pub fn save_key(id: str, secret: str) needs { std.sys.Env, ui.desktop.CredentialHost } fails { ui.desktop.CredentialError } {
+    ui.desktop.CredentialHost.set(service(), id, std.bytes.of_str(secret))?
+}
+pub fn read_key(id: str) -> str needs { std.sys.Env, ui.desktop.CredentialHost } fails { ui.desktop.CredentialError } {
+    std.sys.decode_utf8_lossy(ui.desktop.CredentialHost.get(service(), id)?)
+}
+/// Forgetting a key that isn't there is fine.
+pub fn forget_key(id: str) needs { std.sys.Env, ui.desktop.CredentialHost } fails { ui.desktop.CredentialError } {
+    try { ui.desktop.CredentialHost.delete(service(), id)? } catch { ui.desktop.CredentialError.NotFound => {}, _ => ? }
+}

@@ -1,0 +1,34 @@
+/// Picture sizes and what each service accepts.
+namespace cast
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Quality { Hd1080p30, Hd720p60, Hd720p30 }
+
+pub const QUALITIES: [Quality; 3] = [.Hd1080p30, .Hd720p60, .Hd720p30]
+
+@derive(Copy, Eq, Show)
+pub struct Plan {
+    width: i32
+    height: i32
+    fps: i32
+    video_kbps: i32
+    audio_kbps: i32
+    /// Seconds between keyframes.
+    keyframe: i32
+}
+
+pub fn Quality.label(q: Quality) -> str { match q { .Hd1080p30 => "1080p30", .Hd720p60 => "720p60", .Hd720p30 => "720p30" } }
+
+/// What to encode for `p`. docs/PLATFORMS.md lists where each number comes from.
+pub fn plan_for(p: Platform, q: Quality) -> Plan {
+    let (width, height, fps) = match q {
+        .Hd1080p30 => (1920i32, 1080i32, 30i32)
+        .Hd720p60 => (1280i32, 720i32, 60i32)
+        .Hd720p30 => (1280i32, 720i32, 30i32)
+    }
+    let video_kbps = match p {
+        .Twitch => match q { .Hd1080p30 => 6000i32, .Hd720p60 => 4500i32, .Hd720p30 => 3000i32 }
+        _ => match q { .Hd1080p30 => 9000i32, .Hd720p60 => 6000i32, .Hd720p30 => 4000i32 }
+    }
+    Plan { width, height, fps, video_kbps, audio_kbps: 128i32, keyframe: if p == .X { 3i32 } else { 2i32 } }
+}

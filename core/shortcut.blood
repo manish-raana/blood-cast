@@ -1,0 +1,35 @@
+/// The global shortcut for privacy mode.
+namespace cast
+
+@derive(Eq, Show, std.Json)
+pub struct Shortcut {
+    /// The key as it is printed, in capitals.
+    key: str = "P"
+    control: bool = true
+    option: bool = true
+    shift: bool = false
+    command: bool = false
+}
+
+/// macOS virtual key codes by position on the keyboard, for the keys a shortcut can use.
+const LETTERS: [u32; 26] = [0u32, 11u32, 8u32, 2u32, 14u32, 3u32, 5u32, 4u32, 34u32, 38u32, 40u32, 37u32, 46u32, 45u32, 31u32, 35u32, 12u32, 15u32, 1u32, 17u32, 32u32, 9u32, 13u32, 7u32, 16u32, 6u32]
+const DIGITS: [u32; 10] = [29u32, 18u32, 19u32, 20u32, 21u32, 23u32, 22u32, 26u32, 28u32, 25u32]
+
+pub fn Shortcut.code(s: Shortcut) -> Option<u32> {
+    if s.key.len() != 1 { return .None }
+    let b = s.key.byte(0)
+    if b >= 65u8 && b <= 90u8 { return .Some(LETTERS[(b - 65u8).to_u64()]) }
+    if b >= 48u8 && b <= 57u8 { return .Some(DIGITS[(b - 48u8).to_u64()]) }
+    .None
+}
+
+/// A shortcut that works in every app must not take ordinary typing or a single-modifier command.
+pub fn Shortcut.is_allowed(s: Shortcut) -> bool {
+    let mods: u32 = 0u32
+    for on in [s.control, s.option, s.shift, s.command] { if on { mods += 1u32 } }
+    mods >= 2u32 && (s.control || s.command) && s.code() is .Some(_)
+}
+
+pub fn Shortcut.label(s: Shortcut) -> str {
+    "${if s.control { "⌃" } else { "" }}${if s.option { "⌥" } else { "" }}${if s.shift { "⇧" } else { "" }}${if s.command { "⌘" } else { "" }}${s.key}"
+}

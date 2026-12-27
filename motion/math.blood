@@ -1,0 +1,60 @@
+/// Time-based movement. Nothing here depends on the frame rate.
+namespace motion
+
+/// Something that moves: where it is and how fast it goes, per second.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Value { at: f64 = 0.0, speed: f64 = 0.0 }
+
+pub fn rest(at: f64) -> Value { Value { at } }
+
+/// How many of its own time constants a critically damped spring needs to get within 2% of its goal.
+priv const SETTLE: f64 = 5.834
+
+/// One step of a critically damped spring: the fastest approach that doesn't swing past its goal.
+/// It arrives, to within 2%, after `seconds`. The step is exact, so its size makes no difference.
+@budget(max_heap_allocs: 0)
+pub fn chase(mut v: Value, to: f64, seconds: f64, dt: f64) {
+    if seconds <= 0.0 { v.at = to; v.speed = 0.0; return }
+    let w = SETTLE / seconds
+    let away = v.at - to
+    let b = v.speed + w * away
+    let e = std.f64.exp(0.0 - w * dt)
+    v.at = to + (away + b * dt) * e
+    v.speed = (v.speed - w * b * dt) * e
+}
+
+/// A cubic ease from `from` to `to`, `u` of the way (0 to 1) through `seconds`. It starts at the speed
+/// `from` already has, so changing one's mind halfway never jerks, and it ends at rest.
+@budget(max_heap_allocs: 0)
+pub fn ease(from: Value, to: f64, u: f64, seconds: f64) -> Value {
+    if u >= 1.0 || seconds <= 0.0 { return rest(to) }
+    let gap = to - from.at
+    // More speed than this would carry it past the goal.
+    let lead = from.speed * seconds
+    let push = if lead * gap > 0.0 { std.num.clamp(lead, 0.0 - 3.0 * std.f64.abs(gap), 3.0 * std.f64.abs(gap)) } else { lead }
+    let (u2, u3) = (u * u, u * u * u)
+    let goal = 3.0 * u2 - 2.0 * u3
+    Value {
+        at: from.at + gap * goal + push * (u3 - 2.0 * u2 + u)
+        speed: (gap * (6.0 * u - 6.0 * u2) + push * (3.0 * u2 - 4.0 * u + 1.0)) / seconds
+    }
+}
+
+/// How large a source of one shape is inside a frame of another when all of it shows, in frame units.
+@budget(max_heap_allocs: 0)
+pub fn fit(source_aspect: f64, frame_aspect: f64) -> (f64, f64) {
+    if source_aspect <= 0.0 || frame_aspect <= 0.0 { return (1.0, 1.0) }
+    // Sizes are rounded to even pixels on the way here. A bar a pixel wide isn't worth showing.
+    if std.f64.abs(source_aspect / frame_aspect - 1.0) < 0.003 { return (1.0, 1.0) }
+    if source_aspect < frame_aspect { (source_aspect / frame_aspect, 1.0) } else { (1.0, frame_aspect / source_aspect) }
+}
+
+/// The nearest point to `focus` that can be in the middle of the view without showing anything beyond
+/// the source's edges. `size` is the source's size in frame units.
+@budget(max_heap_allocs: 0)
+pub fn reachable(focus: f64, size: f64) -> f64 { if size <= 1.0 { 0.5 } else { std.num.clamp(focus, 0.5 / size, 1.0 - 0.5 / size) } }
+
+/// Where the source starts, in frame units, when `focus` is in the middle or as near as it can be.
+@budget(max_heap_allocs: 0)
+pub fn place(focus: f64, size: f64) -> f64 { 0.5 - reachable(focus, size) * size }

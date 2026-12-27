@@ -1,0 +1,128 @@
+/// Where a stream goes. The stream key is never part of a `Destination`: it lives in the Keychain
+/// under the destination's id.
+namespace cast
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Platform { X, YouTube, Twitch, Custom }
+
+pub const PLATFORMS: [Platform; 4] = [.X, .YouTube, .Twitch, .Custom]
+
+@derive(Eq, Show, std.Json)
+pub struct Destination {
+    id: str = ""
+    platform: Platform = .X
+    name: str = ""
+    server: str = ""
+}
+
+pub fn Platform.label(p: Platform) -> str { match p { .X => "X", .YouTube => "YouTube", .Twitch => "Twitch", .Custom => "Custom RTMP" } }
+
+/// The server to start from. X gives every account its own address, so there is none to suggest.
+pub fn Platform.server(p: Platform) -> str {
+    match p {
+        .YouTube => "rtmps://a.rtmps.youtube.com/live2"
+        .Twitch => "rtmps://live.twitch.tv/app"
+        _ => ""
+    }
+}
+pub fn Platform.server_hint(p: Platform) -> str { match p { .X => "rtmps://… from Media Studio", _ => "rtmps://server/app" } }
+
+/// The page where this service shows its address and key.
+pub fn Platform.key_page(p: Platform) -> Option<str> {
+    match p {
+        .X => .Some("https://studio.x.com/producer/sources")
+        .YouTube => .Some("https://studio.youtube.com/channel/UC/livestreaming")
+        .Twitch => .Some("https://dashboard.twitch.tv/settings/stream")
+        .Custom => .None
+    }
+}
+
+/// What still has to happen on the service's own page for viewers to see the stream.
+pub fn Platform.after_start(p: Platform) -> Option<str> {
+    match p {
+        .X => .Some("X is receiving your video. Press Go Live in X Live Studio to be public.")
+        .YouTube => .Some("YouTube is receiving your video. Check in YouTube Studio that it's public.")
+        _ => .None
+    }
+}
+
+pub fn Destination.title(d: Destination) -> str { if d.name.trim().is_empty() { d.platform.label() } else { d.name.trim() } }
+
+@derive(Copy, Eq, Show)
+pub enum Problem { NoServer, NotRtmp, NoHost, SecretInServer, NoKey, BadKey }
+
+pub fn Problem.text(p: Problem) -> str {
+    match p {
+        .NoServer => "Paste the server URL."
+        .NotRtmp => "The server URL has to start with rtmps:// or rtmp://."
+        .NoHost => "The server URL is incomplete."
+        .SecretInServer => "Put passwords and tokens in the stream key, so they stay in your Keychain."
+        .NoKey => "Paste the stream key."
+        .BadKey => "The stream key has a space or line break in it. Copy it again."
+    }
+}
+
+/// What is wrong with a server address, if anything.
+pub fn check_server(server: str) -> Option<Problem> {
+    let s = server.trim()
+    if s.is_empty() { return .Some(.NoServer) }
+    let rest = if s.starts_with("rtmps://") { s[8..s.len()].clone() } else if s.starts_with("rtmp://") { s[7..s.len()].clone() } else { return .Some(.NotRtmp) }
+    if rest.contains("@") || rest.contains("?") || rest.contains("#") { return .Some(.SecretInServer) }
+    if rest.contains(" ") { return .Some(.NoHost) }
+    let cut = rest.find("/") ?? rest.len()
+    let host = rest[0..cut].clone()
+    if host.is_empty() || host.starts_with(":") || cut + 1 >= rest.len() { return .Some(.NoHost) }
+    .None
+}
+
+/// What is wrong with a stream key, if anything.
+pub fn check_key(key: str) -> Option<Problem> {
+    let k = key.trim()
+    if k.is_empty() { return .Some(.NoKey) }
+    for b in std.bytes.of_str(k) { if b <= 32u8 || b == 127u8 { return .Some(.BadKey) } }
+    .None
+}
+
+/// Whether the connection to `server` is encrypted.
+pub fn is_encrypted(server: str) -> bool { server.trim().starts_with("rtmps://") }
+
+/// Bullets in place of a secret's characters.
+pub fn mask(chars: u64) -> str {
+    let out = ""
+    for _ in 0..chars { out = "$out•" }
+    out
+}
+pub fn count_chars(s: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(s) { if (b & 0xC0u8) != 0x80u8 { n += 1 } }
+    n
+}
+
+/// Works out a hidden secret from what a masked field shows after an edit.
+///
+/// The field shows one bullet for each character; typed or pasted text appears as itself. After any
+/// edit the caret stands just behind the change, so what follows it is the untouched end of `secret`,
+/// and the bullets in front are its untouched beginning. `caret` counts characters.
+pub fn unmask(secret: str, shown: str, caret: u64) -> str {
+    let old = chars_of(secret)
+    let now = chars_of(shown)
+    let at = std.num.min(caret, now.len())
+    let tail = std.num.min(now.len() - at, old.len())
+    let head: u64 = 0
+    while head < at && head < old.len() - tail && now[head] == "•" { head += 1 }
+    let out = ""
+    for i in 0..head { out = "$out${old[i]}" }
+    for i in head..at { if now[i] != "•" { out = "$out${now[i]}" } }
+    for i in old.len() - tail..old.len() { out = "$out${old[i]}" }
+    out
+}
+
+pub fn chars_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let bytes = std.bytes.of_str(s)
+    for i in 1..=bytes.len() {
+        if i == bytes.len() || (bytes[i] & 0xC0u8) != 0x80u8 { if i > from { out.push(s[from..i].clone()) }; from = i }
+    }
+    out
+}

@@ -1,0 +1,185 @@
+namespace cast
+
+test "every quality matches what the services accept" {
+    for p in PLATFORMS {
+        for q in QUALITIES {
+            let plan = plan_for(p, q)
+            assert plan.width * 9i32 == plan.height * 16i32
+            assert plan.audio_kbps == 128i32
+            assert plan.keyframe >= 2i32 && plan.keyframe <= 4i32
+            assert plan.video_kbps <= (if p == .Twitch { 6000i32 } else { 9000i32 })
+        }
+    }
+    assert plan_for(.X, .Hd1080p30) == Plan { width: 1920i32, height: 1080i32, fps: 30i32, video_kbps: 9000i32, audio_kbps: 128i32, keyframe: 3i32 }
+    assert plan_for(.YouTube, .Hd1080p30).keyframe == 2i32
+}
+
+test "server addresses are checked before anything is sent" {
+    assert check_server("rtmps://a.rtmps.youtube.com/live2") is .None
+    assert check_server("  rtmp://127.0.0.1:1935/live \n") is .None
+    assert check_server("") == .Some(.NoServer)
+    assert check_server("https://x.com/live") == .Some(.NotRtmp)
+    assert check_server("RTMP//x") == .Some(.NotRtmp)
+    assert check_server("rtmp://") == .Some(.NoHost)
+    assert check_server("rtmp://host") == .Some(.NoHost)
+    assert check_server("rtmp://host/") == .Some(.NoHost)
+    assert check_server("rtmp://:1935/live") == .Some(.NoHost)
+    assert check_server("rtmp://ho st/live") == .Some(.NoHost)
+    for p in PLATFORMS { if !p.server().is_empty() { assert check_server(p.server()) is .None && is_encrypted(p.server()) } }
+    assert !is_encrypted("rtmp://host/live")
+}
+
+test "a secret can't be saved as part of an address" {
+    assert check_server("rtmp://me:pass@host/live") == .Some(.SecretInServer)
+    assert check_server("rtmp://host/live?token=abc") == .Some(.SecretInServer)
+}
+
+test "stream keys are checked" {
+    assert check_key("abcd-1234?bandwidthtest=true") is .None
+    assert check_key("  abcd  ") is .None
+    assert check_key("   ") == .Some(.NoKey)
+    assert check_key("ab cd") == .Some(.BadKey)
+    assert check_key("ab\ncd") == .Some(.BadKey)
+}
+
+test "a masked field shows bullets and nothing else" {
+    assert mask(4) == "••••"
+    assert mask(0) == ""
+    assert count_chars(mask(7)) == 7
+    assert !mask(count_chars("secret")).contains("s")
+}
+
+test "typing, pasting and deleting in a masked field changes the secret behind it" {
+    assert unmask("", "a", 1) == "a"
+    assert unmask("abc", "•••d", 4) == "abcd"
+    assert unmask("abc", "xy•••", 2) == "xyabc"
+    assert unmask("abc", "•Z••", 2) == "aZbc"
+    // Backspace at the end, at the start and in the middle.
+    assert unmask("abc", "••", 2) == "ab"
+    assert unmask("abc", "••", 0) == "bc"
+    assert unmask("abc", "••", 1) == "ac"
+    // Replacing a selection, and clearing the field.
+    assert unmask("abcd", "•X•", 2) == "aXd"
+    assert unmask("abcd", "NEW", 3) == "NEW"
+    assert unmask("abcd", "", 0) == ""
+    assert unmask("é1", "••ü", 3) == "é1ü"
+}
+
+test "the webcam stays inside the picture at every size" {
+    for shape in [Shape.Circle, Shape.Rounded] {
+        for scale in [Scale.Small, Scale.Medium, Scale.Large] {
+            for p in [-3.0f32, 0.0, 0.3, 0.5, 1.0, 9.0] {
+                let a = Overlay { shape, scale }.at(p, p, WIDE).area(WIDE)
+                assert a.x > 0.0 && a.y > 0.0 && a.x + a.w < 1.0 && a.y + a.h < 1.0
+            }
+        }
+    }
+    let a = Overlay {}.area(WIDE)
+    // A circle is round on a 16:9 picture.
+    let ratio = a.w * 16.0 / (a.h * 9.0)
+    assert ratio > 0.999 && ratio < 1.001
+    let o = Overlay {}.at(0.5, 0.5, WIDE)
+    assert o.x > 0.499 && o.x < 0.501 && o.y > 0.499 && o.y < 0.501
+}
+
+test "a global shortcut needs two modifiers and a known key" {
+    assert Shortcut {}.is_allowed() && Shortcut {}.label() == "⌃⌥P" && Shortcut {}.code() == .Some(35u32)
+    assert !Shortcut { control: false }.is_allowed()
+    assert !Shortcut { control: false, option: true, shift: true }.is_allowed()
+    assert Shortcut { key: "0", command: true, control: false }.code() == .Some(29u32)
+    assert !Shortcut { key: "" }.is_allowed() && !Shortcut { key: "é" }.is_allowed() && !Shortcut { key: "/" }.is_allowed()
+}
+
+test "health follows dropped frames and what is waiting" {
+    let m = Monitor {}
+    assert m.health(9000i32) == .Good
+    m.add(Sample { at: 0.0, sent: 0, dropped: 0, waiting: 0 })
+    m.add(Sample { at: 5.0, sent: 150, dropped: 0, waiting: 20000 })
+    assert m.health(9000i32) == .Good
+    m.add(Sample { at: 6.0, sent: 170, dropped: 10, waiting: 20000 })
+    assert m.health(9000i32) == .Fair
+    m.add(Sample { at: 7.0, sent: 175, dropped: 35, waiting: 20000 })
+    assert m.health(9000i32) == .Poor
+    // Ten good seconds later the bad moment is forgotten.
+    m.add(Sample { at: 17.0, sent: 475, dropped: 35, waiting: 0 })
+    m.add(Sample { at: 20.0, sent: 565, dropped: 35, waiting: 0 })
+    assert m.health(9000i32) == .Good
+    // Two seconds of unsent video.
+    m.add(Sample { at: 21.0, sent: 595, dropped: 35, waiting: 2250000 })
+    assert m.health(9000i32) == .Poor
+    // A new connection counts from zero.
+    m.add(Sample { at: 22.0, sent: 3, dropped: 0, waiting: 0 })
+    assert m.health(9000i32) == .Good && m.samples.len() == 1
+}
+
+test "numbers read naturally" {
+    assert clock(7.9) == "0:07" && clock(750.0) == "12:30" && clock(3750.0) == "1:02:30" && clock(-1.0) == "0:00"
+    assert bitrate(640u32) == "640 Kbps" && bitrate(8940u32) == "8.9 Mbps" && bitrate(9000u32) == "9.0 Mbps" && bitrate(999u32) == "999 Kbps"
+}
+
+test "settings survive a round trip and never hold a key" {
+    let s = Settings { quality: .Hd720p60, mic: "built-in", mic_on: true, shortcut: Shortcut { key: "L", command: true } }
+    s.put(Destination { id: s.next_id(), platform: .X, name: "Main", server: "rtmps://host/live" })
+    s.put(Destination { id: s.next_id(), platform: .Twitch, server: Platform.Twitch.server() })
+    let text = std.json.encode(s)
+    assert read_settings(text) == s
+    assert !text.contains("key\":\"secret") && !text.contains("stream_key")
+}
+
+test "damaged or old settings still open" {
+    assert read_settings("") == Settings {}
+    assert read_settings("{\"quality\":\"Nope\"}") == Settings {}
+    assert read_settings("{\"chosen\":\"gone\"}").chosen == ""
+    assert read_settings("{\"shortcut\":{\"key\":\"P\",\"control\":false,\"option\":false}}").shortcut == Shortcut {}
+    // A setting from a newer version doesn't lose the rest.
+    assert read_settings("{\"mic\":\"usb\",\"later\":3}").mic == "usb"
+}
+
+test "destinations can be added, edited, chosen and removed" {
+    let s = Settings {}
+    assert s.destination() is .None && s.next_id() == "destination-1"
+    s.put(Destination { id: "destination-1", platform: .YouTube })
+    s.put(Destination { id: "destination-2", platform: .X, name: " Work " })
+    assert s.chosen == "destination-2" && s.next_id() == "destination-3"
+    assert (s.destination() ?? Destination {}).title() == "Work"
+    s.put(Destination { id: "destination-1", platform: .Twitch })
+    assert s.destinations.len() == 2 && s.destinations[0].platform == .Twitch && s.destinations[0].title() == "Twitch"
+    s.remove("destination-1")
+    assert s.chosen == "destination-2" && s.next_id() == "destination-1"
+    s.remove("destination-2")
+    assert s.chosen == "" && s.destination() is .None
+}
+
+test "settings from the first version open with the new defaults" {
+    let old = "{\"quality\":\"Hd720p60\",\"display\":3,\"floating\":true}"
+    let s = read_settings(old)
+    assert s.quality == .Hd720p60 && s.display == 3 && s.floating
+    assert s.effects == Effects {} && s.effects.zoom && s.effects.scale == 1.6f32 && s.privacy.text == "Be right back." && s.protected.is_empty()
+}
+
+test "the privacy delay is off by default, and 3 to 5 seconds otherwise" {
+    assert Settings {}.privacy.delay == 0i32 && read_settings("{\"privacy\":{\"text\":\"Lunch\"}}").privacy.delay == 0i32
+    for (saved, used) in [(-4i32, 0i32), (0i32, 0i32), (1i32, 3i32), (3i32, 3i32), (4i32, 4i32), (5i32, 5i32), (600i32, 5i32)] {
+        let s = Settings { privacy: Privacy { delay: saved } }
+        assert read_settings(std.json.encode(s)).privacy.delay == used
+    }
+    for d in DELAYS { let p = Privacy { delay: d }; p.tidy(); assert p.delay == d }
+}
+
+test "effects out of range are put right" {
+    let s = Settings {}
+    s.effects.scale = 40.0
+    s.effects.padding = -1.0
+    s.effects.zoom_in = 0.0
+    let t = read_settings(std.json.encode(s))
+    assert t.effects.scale == 3.0f32 && t.effects.padding == 0.02f32 && t.effects.zoom_in == 0.15f32
+}
+
+test "the webcam keeps its shape in a tall picture" {
+    for shape in [Shape.Circle, .Rounded] {
+        let a = Overlay { shape }.area(TALL)
+        let ratio = a.w * TALL / a.h
+        assert std.f32.abs(ratio - (if shape == .Circle { 1.0f32 } else { 4.0f32 / 3.0f32 })) < 0.001
+        assert a.x > 0.0 && a.y > 0.0 && a.x + a.w < 1.0 && a.y + a.h < 1.0
+    }
+}

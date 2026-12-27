@@ -1,0 +1,7 @@
+/// The moving part of the picture: smart zoom, cursor, layouts. Built as a C library that the video
+/// thread calls once for every frame. It knows nothing about macOS.
+Package {
+    name: "motion"
+    version: "0.2.0"
+    ffi: Ffi { symbols: ["motion_*"] }
+}

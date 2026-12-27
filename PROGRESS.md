@@ -1,0 +1,103 @@
+# Progress
+
+Version 0.2.0. Last updated 27 December 2026.
+
+**Goal of 0.2:** Screen Studio-style effects, applied live, on this Mac, without scenes, timelines or editing afterwards.
+
+| Priority | What | State |
+|---|---|---|
+| P0 | Streaming, webcam, reconnecting | Done against local servers |
+| P1 | Smart zoom: clicks, cursor, code, hold the view | Done. Following the text cursor is not checked in real editors |
+| P2 | Drawn cursor, click rings, spotlight, shortcut overlay, webcam styling, backgrounds, six layouts | Done |
+| P3 | Privacy shortcut and message, protected apps, safe handling of a lost source | Done |
+| P4 | Recording with or without a stream, cursor and zoom data, markers | Done. No separate tracks |
+| P5 | Webcam moves out of the way | Done |
+| P5 | Privacy delay of 3 to 5 seconds | Built, **experimental**, off by default. Tested with local servers only |
+| P5 | Recognising secrets on screen, several destinations at once | **Not built** |
+
+Not planned: timeline or editor, scenes, accounts, cloud, analytics, subscriptions.
+
+## Checked
+
+Automatically, on the current code:
+
+- **93 unit tests:** zoom and layout maths, coordinates at the edges, shortcut rules, stream states, settings, lost devices,
+  privacy and its delay, protected apps, recording rules
+- **19 streams and recordings on this Mac,** measured from the received video:
+  - 30.00 and 60.00 frames a second, constant bitrate, keyframes, sound within 40 ms of the picture
+  - A click zooms to 1.6 times in the stream and in the recording. Both hold the same encoded pictures
+  - The view never shows an empty edge, and never jumps between two pictures
+  - Privacy mode during a zoom, with every overlay on: only the privacy screen, and nothing in the data file
+  - The same with a GPU that answers up to 90 ms late: full frame rate, and no picture of the screen after privacy mode is on
+  - The connection dies while recording: the recording is complete
+  - Privacy delay of 4 seconds: when privacy mode came on, the newest picture that had been sent was 4.03 seconds old. A click two
+    seconds before is in the recording and never in the stream
+  - The discarded seconds are the privacy card and silence. Pictures stay 33 to 34 ms apart and packets of sound 21 to 22 ms,
+    into it, through it and out of it. Sound against picture is the same before and after, within 1 ms
+  - Privacy mode before anything was sent, twice in a row, and while the discarded seconds are still being replaced
+  - The connection dies with the delay on: nothing of what was held is sent later
+- **The release build:** the same 19 also pass with the program inside `build/BloodCast.app`, built 27 December 2026, 08:46
+- **Protected apps, on the real display:** the test window is in 92 of 240 pictures without protection, and in none of 239 with it
+
+Once, with scripts that aren't in the project, for the privacy delay:
+
+- 30 starts, six at a time, most of them while recording, with privacy mode at awkward moments: none locked up
+- A connection of 2 Mbps for a stream of 3 Mbps: pictures are skipped, and what arrives still decodes
+- 1080p30 with a recording: 48 MB instead of 28 MB, and 13.8% instead of 13.3% of a core
+- With the discard taken out of the program, the `delay` and `delay-sound` tests fail, as they should
+
+By hand in the app, streaming to this Mac:
+
+- Zoom over the real display in preview and stream. The webcam isn't magnified
+- All layouts, backgrounds, cursor styles and menus; vertical video; recording started while live and going on after the stream
+- A closed window is replaced by the privacy screen, never by the whole display
+- Privacy delay of 4 seconds, chosen in Settings: viewers got the privacy screen for 6.4 seconds, the 4 that were discarded and the
+  2.4 of privacy mode
+- From 0.1: destinations, Keychain, reconnecting, menu bar item, floating controls, the Mac's own sound, refusal of an untrusted
+  RTMPS certificate
+
+Five minutes of streaming and recording at once, with every effect and random clicks: all 8,998 pictures are in the recording, none
+was dropped, the longest gap is 33 ms, and memory stayed between 205 and 209 MB. The Mac was fairly quiet.
+
+An earlier run, while Chrome kept the GPU 70–100% busy for the first half, lost 824 of 8,981 pictures, all in that half. It led to
+the second fix below. That much load hasn't been repeated since; the test with a late GPU stands in for it.
+
+## Found and fixed while testing
+
+- **Windows and apps on other desktops were missing from the list,** full screen ones included. Now every window with a title and
+  every open app is there. Ten of ten captures of such windows had their picture from the first frame
+- **The app could freeze** when a stream started during a recording. macOS's encoder service and the app waited for each other.
+  Before the fix a group of six sessions locked up entirely, afterwards 42 of 42 ran.
+- A busy GPU held up the whole engine. It no longer waits for the GPU.
+
+## Not checked yet
+
+- **X, YouTube and Twitch.** Nothing was sent to a real service, because that could have been public
+- **RTMPS to a trusted server.** Only the refusal was tested
+- **A real webcam and a real microphone,** and unplugging them. macOS asks a person for these permissions
+- **Any shortcut pressed on a real keyboard:** privacy, hold, marker, and the shortcut overlay with its Input Monitoring permission.
+  Only made-up events were used
+- Code mode in VS Code, Xcode or a terminal
+- Several displays, unplugging one, changing the resolution
+- An M1 MacBook Air, macOS 15 and 26, streams longer than five minutes
+- Whether real services accept that a connection stays empty for the first 3 to 5 seconds
+- A signed and notarized build
+
+## Known limits
+
+- A shared window keeps showing while you are on another desktop. A shared app doesn't: macOS only draws it on the desktop in front,
+  so viewers see black until you switch to it. The app says so when you pick one
+- The list can include a window that is hidden or minimised, with an empty picture
+- What was sent can't be called back. Privacy mode stops the next picture, not the ones before it. With the privacy delay on it also
+  stops the seconds that are still held, but nothing older
+- With the delay on, a recording still has the seconds that privacy mode kept from viewers
+- With the delay on, stopping cuts off the last 3 to 5 seconds for viewers, and after a lost connection they wait that much longer
+- The app says LIVE as soon as it is connected. With the delay on, viewers get the first picture 3 to 5 seconds later
+- The delay discards only for privacy mode. Protecting an app or a lost source hides the next pictures, not those already held
+- BloodCast can't tell a private browser window from a normal one. Protect the whole browser, or share a single window
+- Protected apps apply to shared displays. Sharing a protected app itself is refused
+- Reduced effects come back with the next stream or recording, not earlier
+- VLC and other players built on ffmpeg play the sound of recordings 44 ms late. QuickTime is right
+- The webcam's background blur is macOS's own, in the video menu in the menu bar
+- Closing the window and Cmd+Q do the same: both quit, and ask first while live or recording
+- Dictation tools can't fill in the text fields

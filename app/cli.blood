@@ -1,0 +1,206 @@
+/// `bloodcast stream SERVER`: the same streaming engine without a window, for local test servers.
+/// The stream key is read from standard input, because arguments are visible to every program on the Mac.
+namespace bloodcast
+
+const USAGE: str = "Usage: echo KEY | bloodcast stream SERVER [--seconds N] [--source test|map|display|none] [--look FILE] [--record FILE] [--script FILE] [--window TITLE] [--quality 1080p30|720p60|720p30] [--platform x|youtube|twitch|custom] [--private FROM,TO] [--camera circle|rounded]"
+
+@derive(Eq, Show)
+pub struct Refused { why: str }
+
+struct Run { server: str, seconds: f64 = 10.0, source: str = "test", quality: cast.Quality = .Hd1080p30, platform: cast.Platform = .Custom, private_from: f64 = -1.0, private_to: f64 = -1.0, camera: str = "", look: str = "", record: str = "", script: str = "", window: str = "" }
+
+priv fn seconds_of(text: str) -> f64 fails { Refused } { try { std.json.decode<f64>(text.trim())? } catch { _ => fail Refused { why: USAGE.clone() } } }
+
+fn read_run(args: [str]) -> Run fails { Refused } {
+    if args.is_empty() { fail Refused { why: USAGE.clone() } }
+    let r = Run { server: args[0].clone() }
+    let i: u64 = 1
+    while i + 1 < args.len() {
+        let v = args[i + 1].clone()
+        match args[i] {
+            "--seconds" => r.seconds = seconds_of(v)?
+            "--source" => r.source = v
+            "--quality" => {
+                let found = false
+                for q in cast.QUALITIES { if q.label() == v { r.quality = q; found = true } }
+                if !found { fail Refused { why: USAGE.clone() } }
+            }
+            "--camera" => r.camera = v
+            "--look" => r.look = v
+            "--record" => r.record = v
+            "--script" => r.script = v
+            "--window" => { r.source = "window"; r.window = v }
+            "--platform" => r.platform = match v { "x" => .X, "youtube" => .YouTube, "twitch" => .Twitch, _ => .Custom }
+            "--private" => {
+                let parts = v.split(",")
+                if parts.len() != 2 { fail Refused { why: USAGE.clone() } }
+                r.private_from = seconds_of(parts[0])?
+                r.private_to = seconds_of(parts[1])?
+            }
+            _ => fail Refused { why: USAGE.clone() }
+        }
+        i += 2
+    }
+    // Without a server it only records.
+    if r.server == "-" { if r.record.is_empty() { fail Refused { why: USAGE.clone() } }; return r }
+    if cast.check_server(r.server) is .Some(p) { fail Refused { why: p.text() } }
+    r
+}
+
+/// One line of a script: `SECONDS WHAT ARGUMENTS…`. Automated tests use scripts to act out a person's
+/// clicks without touching the real pointer.
+struct Cue { at: f64, what: str, args: Vec<str> }
+
+fn read_script(text: str) -> Vec<Cue> fails { Refused } {
+    let out: Vec<Cue> = []
+    for line in text.split("\n") {
+        let words = [w.clone() for w in line.trim().split(" ") if !w.is_empty()]
+        if words.is_empty() || words[0].starts_with("#") { continue }
+        if words.len() < 2 { fail Refused { why: "Bad script line: $line" } }
+        out.push(Cue { at: seconds_of(words[0])?, what: words[1].clone(), args: [words[i].clone() for i in 2..words.len()] })
+    }
+    out
+}
+
+priv fn text_file(path: str) -> str needs { std.sys.Fs } fails { Refused } { try { std.sys.Fs.read_text(path)? } catch { _ => fail Refused { why: "Can't read $path" } } }
+
+priv fn show_look(s: cast.Settings, locked: bool) needs { Native } {
+    Native.motion(motion_of(s, locked))
+    Native.style(style_of(s, Access { keys: 1i32 }))
+    Native.protect(protected_ids(s))
+}
+
+/// Privacy mode, in the order in which the app does it.
+priv fn hide(p: cast.Privacy, on: bool) needs { Native } {
+    Native.privacy(flag(on), flag(p.screen), flag(p.camera), flag(p.sound), std.bytes.of_str(p.text))
+    if on { Native.discard() }
+}
+
+priv fn play(c: Cue, mut s: cast.Settings, mut locked: bool, plan: cast.Plan) needs { Native, std.sys.Fs } fails { Refused } {
+    let n: Vec<f64> = []
+    for a in c.args { n.push(try { std.json.decode<f64>(a)? } catch { _ => 0.0 }) }
+    let need: u64 = match c.what { "move" | "down" | "up" => 2, "keys" => 1, "look" | "record" | "private" => 1, _ => 0 }
+    if c.args.len() < need { fail Refused { why: "Too few values for ${c.what}" } }
+    match c.what {
+        "move" | "up" => Native.test_pointer(n[0], n[1], 0i32)
+        "down" => Native.test_pointer(n[0], n[1], 1i32)
+        // Command and a letter: its key code comes from the same table as the app's own shortcut.
+        "keys" => { let k = cast.Shortcut { key: c.args[0].clone() }; if k.code() is .Some(code) { Native.test_shortcut(code.to_i32(), k.key.byte(0).to_u32() + 32u32, 1i32) } }
+        "look" => { s = cast.read_settings(text_file(c.args[0])?); show_look(s, locked) }
+        "private" => hide(s.privacy, c.args[0] == "on")
+        "lock" => { locked = !locked; Native.motion(motion_of(s, locked)) }
+        "mark" => Native.record_mark()
+        "record" => Native.record(std.bytes.of_str(c.args[0]), plan.video_kbps * 2i32, plan.audio_kbps, 1i32)
+        "endrecord" => Native.record_stop()
+        _ => fail Refused { why: "Unknown script step ${c.what}" }
+    }
+}
+
+pub fn stream_command(args: [str]) needs { Native, std.sys.Stdio, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let run = read_run(args)?
+    let typed = std.bytes.Bytes.new()
+    std.sys.Stdio.read_in(mut typed)?
+    let key = (typed.to_str() ?? "").trim()
+    let sends = run.server != "-"
+    if sends { if cast.check_key(key) is .Some(p) { fail Refused { why: p.text() } } }
+
+    let s0 = if run.look.is_empty() { cast.Settings { effects: cast.Effects { zoom: false } } } else { cast.read_settings(text_file(run.look)?) }
+    if !run.camera.is_empty() {
+        s0.camera_on = true
+        s0.overlay = cast.Overlay { shape: if run.camera == "circle" { .Circle } else { .Rounded }, scale: .Large, mirror: run.camera == "circle" }
+    }
+    let locked = false
+    let cues = if run.script.is_empty() { [] } else { read_script(text_file(run.script)?)? }
+    let next: u64 = 0
+
+    let plan = cast.plan_for(run.platform, run.quality)
+    let (width, height) = size_of(plan, s0.effects)
+    Native.canvas(width, height, plan.fps)
+    show_look(s0, locked)
+    if s0.effects.background == .Desktop || s0.effects.background == .Picture { let _ = Native.picture(std.bytes.of_str(s0.effects.picture)) }
+    // The real pointer has no business in a scripted run.
+    if !cues.is_empty() || run.source == "map" || run.source == "test" { Native.test_pointer(0.5, 0.5, 0i32) }
+    match run.source {
+        "display" => {
+            Native.sources_refresh()
+            for _ in 0..50 { Native.pump(0.1); if look().sources_rev > 0u32 { break } }
+            let found = [s.id for s in read_sources() if s.kind == DISPLAY]
+            if found.is_empty() { fail Refused { why: "No display can be shared. Allow screen recording in System Settings first." } }
+            Native.source(DISPLAY, found[0])
+        }
+        "none" => {}
+        "window" => {
+            // The window whose title is given, for tests that bring their own.
+            Native.sources_refresh()
+            for _ in 0..50 { Native.pump(0.1); if look().sources_rev > 0u32 { break } }
+            let found = [s.id for s in read_sources() if s.kind == WINDOW && s.title == run.window]
+            if found.is_empty() { fail Refused { why: "No window is called ${run.window}." } }
+            Native.source(WINDOW, found[0])
+        }
+        "map" => Native.source(TEST_MAP, 0)
+        _ => Native.source(TEST_CARD, 0)
+    }
+    // Only automated tests get this camera: it has to be switched on in the environment.
+    if !run.camera.is_empty() { Native.camera(std.bytes.of_str("bloodcast-test-camera")) }
+    if !run.record.is_empty() {
+        // Let the first pictures arrive, so that the file begins with them.
+        Native.pump(1.0)
+        Native.record(std.bytes.of_str(run.record), plan.video_kbps * 2i32, plan.audio_kbps, flag(s0.recording.notes))
+    }
+
+    // `--look` can turn on the privacy delay. A later `look` in the script doesn't change it.
+    let delay = s0.privacy.delay
+    let s = cast.Stream { delay: delay.to_f64() }
+    let was = look()
+    let begin = Native.now()
+    let shown = 0.0
+    let hidden = false
+    let orders: Vec<cast.Order> = []
+    if sends { if s.step(.Start, begin) is .Some(o) { orders.push(o) } }
+    while Native.now() - begin < run.seconds {
+        for o in orders {
+            match o {
+                .Connect => { let n = connect(run.server, key, cast.Plan { width, height, ..plan }, delay); s.step(.Began { attempt: n }, Native.now()) }
+                .Hangup => Native.unpublish()
+            }
+        }
+        orders = []
+        Native.pump(if cues.is_empty() { 0.05 } else { 0.01 })
+        let t = Native.now()
+        while next < cues.len() && cues[next].at <= t - begin { play(cues[next], mut s0, mut locked, plan)?; next += 1 }
+        let now = look()
+        let before = s.phase
+        if link_event(was, now) is .Some(e) { if s.step(e, t) is .Some(o) { orders.push(o) } }
+        if s.step(.Tick { stalled: now.stalled_ms.to_f64() / 1000.0 }, t) is .Some(o) { orders.push(o) }
+        was = now
+        if s.phase != before { std.sys.Stdio.eprintln("${cast.clock(t - begin)} ${s.phase}") }
+        let cover = t - begin >= run.private_from && t - begin < run.private_to
+        if cover != hidden { hidden = cover; hide(s0.privacy, cover) }
+        if s.phase is .Failed { why } { Native.shutdown(3000i32); fail Refused { why: fault_text(why) } }
+        if t - shown >= 1.0 && !run.record.is_empty() {
+            std.sys.Stdio.eprintln("numbers capture ${now.capture_fps} out ${now.output_fps} draw ${now.render_ms} encode ${now.encode_ms} memory ${now.memory_mb} zoom ${now.zoom} recorded ${now.record_seconds} dropped ${now.frames_dropped}")
+            if now.record == UNSAVED { fail Refused { why: "The recording couldn't be written." } }
+            if !s.is_live() { shown = t }
+        }
+        if t - shown >= 1.0 && s.is_live() {
+            shown = t
+            std.sys.Stdio.eprintln("${cast.clock(s.elapsed(t))} ${cast.bitrate(now.bitrate_kbps)} sent ${now.frames_sent} dropped ${now.frames_dropped} waiting ${now.queue_bytes} hardware ${now.hardware_encoder}")
+        }
+    }
+    s.step(.Stop, Native.now())
+    Native.shutdown(3000i32)
+}
+
+/// What went wrong and what to do about it.
+pub fn fault_text(f: cast.Fault) -> str {
+    match f {
+        .Unreachable => "The server can't be reached. Check your internet connection and the server URL."
+        .TimedOut => "The server didn't answer in time. Check the server URL and try again."
+        .Refused => "The server refused the stream. Check the stream key, and that the stream is set up on the service."
+        .KeyRejected => "The server ended the stream right away. Check the stream key."
+        .Dropped => "The connection was lost and couldn't be restored."
+        .Encoder => "The video encoder couldn't start. Close other video apps and try again."
+        .Untrusted => "The server's certificate isn't trusted, so nothing was sent."
+        .Address => "The server URL isn't valid."
+    }
+}

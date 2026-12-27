@@ -1,0 +1,129 @@
+/// What the person can choose about the look of the stream. Every value has a default that looks good,
+/// so nothing here has to be touched.
+namespace cast
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ZoomMode { Click, Follow, Developer }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Cursor { Native, Smooth, Presentation, Spotlight }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Background { None, Graphite, Ember, Ocean, Blur, Desktop, Picture }
+pub const BACKGROUNDS: [Background; 7] = [.None, .Graphite, .Ember, .Ocean, .Blur, .Desktop, .Picture]
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Layout { Full, Floating, Facecam, Side, Presenter, Vertical }
+pub const LAYOUTS: [Layout; 6] = [.Full, .Floating, .Facecam, .Side, .Presenter, .Vertical]
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum KeysAt { Bottom, Left, Top }
+
+@derive(Eq, Show, std.Json)
+pub struct Effects {
+    zoom: bool = true
+    mode: ZoomMode = .Click
+    scale: f32 = 1.6
+    zoom_in: f32 = 0.35
+    zoom_out: f32 = 0.5
+    hold: f32 = 2.5
+    dead_zone: f32 = 0.5
+
+    cursor: Cursor = .Native
+    cursor_size: f32 = 1.0
+    cursor_hides: bool = false
+    /// Rings and highlight, 0xRRGGBB.
+    cursor_color: u32 = 0xFFFFFFu32
+    ripple: bool = false
+
+    keys: bool = false
+    keys_at: KeysAt = .Bottom
+    keys_size: f32 = 1.0
+
+    layout: Layout = .Full
+    background: Background = .None
+    /// The picture's file, for `Background.Picture`.
+    picture: str = ""
+    padding: f32 = 0.06
+    radius: f32 = 0.018
+    shadow: bool = true
+    border: bool = false
+
+    cam_shadow: bool = true
+    cam_border: bool = true
+    /// The webcam moves to another corner when the pointer works underneath it.
+    cam_smart: bool = false
+}
+
+pub fn Cursor.label(c: Cursor) -> str { match c { .Native => "Native", .Smooth => "Smooth", .Presentation => "Large", .Spotlight => "Spotlight" } }
+pub fn ZoomMode.label(m: ZoomMode) -> str { match m { .Click => "Clicks", .Follow => "Cursor", .Developer => "Code" } }
+pub fn Layout.label(l: Layout) -> str { match l { .Full => "Full screen", .Floating => "Floating window", .Facecam => "Screen and facecam", .Side => "Side by side", .Presenter => "Presenter", .Vertical => "Vertical" } }
+pub fn Background.label(b: Background) -> str { match b { .None => "No background", .Graphite => "Graphite", .Ember => "Ember", .Ocean => "Ocean", .Blur => "Blurred screen", .Desktop => "Desktop picture", .Picture => "Your own picture" } }
+/// The two colours of a gradient, from the top left to the bottom right.
+pub fn Background.colors(b: Background) -> (u32, u32) {
+    match b {
+        .Graphite => (0x3A3A40u32, 0x17171Au32)
+        .Ember => (0xE2574Cu32, 0x3B1220u32)
+        .Ocean => (0x3E7CB1u32, 0x14233Bu32)
+        _ => (0x000000u32, 0x000000u32)
+    }
+}
+
+/// Whether the layout decides where the webcam goes.
+pub fn Layout.places_camera(l: Layout) -> bool { l == .Facecam || l == .Side || l == .Presenter || l == .Vertical }
+
+/// Puts damaged or old values back into the range that works.
+pub fn Effects.tidy(mut e: Effects) {
+    keep_in(mut e.scale, 1.2, 3.0, 1.6)
+    keep_in(mut e.zoom_in, 0.15, 1.5, 0.35)
+    keep_in(mut e.zoom_out, 0.15, 2.0, 0.5)
+    keep_in(mut e.hold, 1.0, 10.0, 2.5)
+    keep_in(mut e.dead_zone, 0.0, 0.9, 0.5)
+    keep_in(mut e.cursor_size, 0.5, 4.0, 1.0)
+    keep_in(mut e.keys_size, 0.6, 2.0, 1.0)
+    keep_in(mut e.padding, 0.02, 0.2, 0.06)
+    keep_in(mut e.radius, 0.0, 0.08, 0.018)
+}
+priv fn keep_in(mut v: f32, low: f32, high: f32, normal: f32) { v = if std.f32.is_finite(v) { std.num.clamp(v, low, high) } else { normal } }
+
+/// What privacy mode leaves out besides the microphone, and what it says.
+@derive(Eq, Show, std.Json)
+pub struct Privacy {
+    screen: bool = true
+    camera: bool = true
+    sound: bool = true
+    text: str = "Be right back."
+    /// Experimental: seconds the stream is held back, one of `DELAYS`. Privacy mode then discards
+    /// what is still held.
+    delay: i32 = 0i32
+}
+
+/// Off, or 3 to 5 seconds. Less leaves no time to react, more makes talking to viewers hard.
+pub const DELAYS: [i32; 4] = [0i32, 3i32, 4i32, 5i32]
+
+/// A damaged value turns the delay off, or goes to the nearest one there is.
+pub fn Privacy.tidy(mut p: Privacy) { p.delay = if p.delay <= 0i32 { 0i32 } else { std.num.clamp(p.delay, 3i32, 5i32) } }
+
+/// Whether `now` hides something that `was` still showed. While privacy mode is on, that means what
+/// is held back has to go as well.
+pub fn Privacy.hides_more(now: Privacy, was: Privacy) -> bool { (now.screen && !was.screen) || (now.camera && !was.camera) || (now.sound && !was.sound) }
+
+/// An app that must never appear on a shared display.
+@derive(Eq, Show, std.Json)
+pub struct Protected { id: str = "", name: str = "" }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum FileKind { Mp4, Mov }
+
+@derive(Eq, Show, std.Json)
+pub struct Recording {
+    /// Every stream is recorded, too.
+    always: bool = false
+    /// Empty is Movies/BloodCast.
+    folder: str = ""
+    file: FileKind = .Mp4
+    /// Twice the stream's bitrate, for recordings made without a stream.
+    high: bool = true
+    /// Also writes down where the pointer and the zoom were. docs/METADATA.md describes the file.
+    notes: bool = false
+}

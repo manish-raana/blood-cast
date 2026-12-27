@@ -1,0 +1,507 @@
+/// The app's rules, without a window: messages go in through `step`, and `todo` shows what would
+/// have been done to the outside world.
+namespace bloodcast
+
+priv fn ready() -> App {
+    let settings = cast.Settings {}
+    settings.put(cast.Destination { id: "destination-1", platform: .X, name: "", server: "rtmps://live.example.com/app" })
+    let a = begin(move settings, Access { screen: 1i32, camera: 1i32, mic: 1i32 })
+    step(mut a, .Plugged { devices: [Device { id: "cam-1", name: "Camera", video: true }, Device { id: "mic-1", name: "Microphone" }, Device { id: "mic-2", name: "Other microphone" }] })
+    step(mut a, .Pick { source: Choice { kind: DISPLAY, id: 7, title: "Display" } })
+    step(mut a, .Media { now: Snapshot { capture: ON }, at: 100.0 })
+    a.todo = []
+    a
+}
+
+priv fn media(mut a: App, now: Snapshot, at: f64) { step(mut a, .Media { now, at }) }
+
+/// Goes live and returns the engine's report at that moment.
+priv fn live(mut a: App) -> Snapshot {
+    step(mut a, .Start)
+    step(mut a, .Began { attempt: 1u32 })
+    let now = Snapshot { capture: ON, camera: a.media.camera, mic: a.media.mic, link: LINK_UP, link_attempt: 1u32 }
+    media(mut a, now, 101.0)
+    a.todo = []
+    now
+}
+
+fn did(a: App, what: str) -> u64 {
+    let n: u64 = 0
+    for d in a.todo {
+        let name = match d { .Share => "share", .Connect => "connect", .Hangup => "hangup", .Mute => "mute", .Privacy => "privacy", .Camera => "camera", .Mic => "mic", .Ask { .. } => "ask", .Quit => "quit", .Save => "save", .SaveKey { .. } => "savekey", .ForgetKey { .. } => "forgetkey", .Canvas => "canvas", .Motion => "motion", .Style => "style", .Picture => "picture", .Protect => "protect", .Discard => "discard", .Record => "record", .StopRecord => "stoprecord", .Mark => "mark", .PickPicture => "pickpicture", _ => "" }
+        if name == what { n += 1 }
+    }
+    n
+}
+
+test "launching never asks for permission and never shares anything that wasn't chosen" {
+    let s = cast.Settings { camera_on: true, mic_on: true }
+    let a = begin(move s, Access {})
+    assert !a.settings.camera_on && !a.settings.mic_on
+    assert did(a, "ask") == 0 && did(a, "share") == 0 && did(a, "camera") == 0 && did(a, "mic") == 0
+    assert !a.has_source()
+}
+
+test "a saved display is opened again" {
+    let s = cast.Settings { display: 7 }
+    let a = begin(move s, Access { screen: 1i32 })
+    assert a.source.id == 7 && did(a, "share") == 1
+    // Not before macOS allows it.
+    let t = cast.Settings { display: 7 }
+    assert did(begin(move t, Access {}), "share") == 0
+}
+
+test "only a display is remembered, because window numbers mean nothing after a restart" {
+    let a = ready()
+    assert a.settings.display == 7
+    step(mut a, .Pick { source: Choice { kind: WINDOW, id: 55, title: "Notes" } })
+    assert a.settings.display == 0
+}
+
+test "start connects, goes live and stop returns to the preview with everything kept" {
+    let a = ready()
+    step(mut a, .Start)
+    assert did(a, "connect") == 1 && a.stream.is_busy() && !a.stream.is_live()
+    let _ = live(mut a)
+    assert a.stream.is_live()
+    let before = a.settings.clone()
+    step(mut a, .Stop)
+    assert did(a, "hangup") == 1 && a.stream.phase == .Idle
+    assert a.settings == before && a.source.id == 7 && a.can_start()
+}
+
+test "going live on X says that viewers may not see it yet" {
+    let a = ready()
+    let _ = live(mut a)
+    assert a.note is .Some(n) && !n.bad && n.text.contains("Go Live")
+    step(mut a, .Stop)
+    assert a.note is .None
+}
+
+test "start leads to whatever is missing" {
+    let none = cast.Settings {}
+    let a = begin(move none, Access { screen: 1i32 })
+    step(mut a, .Start)
+    assert a.panel == .Sources && !a.stream.is_busy()
+    step(mut a, .Pick { source: Choice { kind: DISPLAY, id: 7, title: "Display" } })
+    step(mut a, .Start)
+    assert a.panel == .Edit && !a.stream.is_busy() && did(a, "connect") == 0
+}
+
+test "a lost connection is retried with the same settings, and a stop ends the retries" {
+    let a = ready()
+    let now = live(mut a)
+    media(mut a, now, 130.0)
+    media(mut a, Snapshot { link: LINK_FAILED, link_error: 4i32, ..now }, 131.0)
+    assert a.stream.phase is .Waiting { .. }
+    assert a.stream.tries == 1u32
+    media(mut a, Snapshot { link: LINK_FAILED, link_error: 4i32, ..now }, 140.0)
+    assert did(a, "connect") == 1
+    a.todo = []
+    step(mut a, .Stop)
+    media(mut a, Snapshot { link: LINK_FAILED, link_error: 4i32, ..now }, 200.0)
+    assert did(a, "connect") == 0 && a.stream.phase == .Idle
+}
+
+test "a rejected key is explained and leads back to the destination" {
+    let a = ready()
+    step(mut a, .Start)
+    step(mut a, .Began { attempt: 1u32 })
+    media(mut a, Snapshot { capture: ON, link: LINK_FAILED, link_error: 3i32, link_attempt: 1u32 }, 102.0)
+    assert a.stream.phase is .Failed { .. }
+    assert a.note is .Some(n) && n.bad && n.fix == .EditKey
+    step(mut a, .Fix)
+    assert a.panel == .Edit && a.form.id == "destination-1"
+}
+
+test "a closed window is never replaced by anything else" {
+    let a = ready()
+    step(mut a, .Pick { source: Choice { kind: WINDOW, id: 55, title: "Notes" } })
+    let now = live(mut a)
+    for state in [LOST, AWAY] {
+        media(mut a, Snapshot { capture: ON, ..now }, 102.0)
+        media(mut a, Snapshot { capture: state, ..now }, 103.0)
+        assert did(a, "share") == 0
+        assert a.source.kind == WINDOW && a.source.id == 55
+        assert a.stream.is_live() && !a.seen
+        assert a.note is .Some(n) && n.fix == .ChooseSource && n.text.contains("pause screen")
+    }
+    // It comes back by itself, and so does the preview.
+    media(mut a, Snapshot { capture: ON, ..now }, 104.0)
+    assert a.note is .None
+}
+
+test "an app on another desktop says that it shows later, a window there needs no such note" {
+    let a = ready()
+    let chrome = Source { kind: APP, id: 9, title: "Chrome", bundle: "com.google.Chrome", away: true }
+    step(mut a, .Listed { sources: [chrome.clone(), Source { kind: APP, id: 8, title: "Notes" }, Source { kind: WINDOW, id: 9, title: "Tab", app: "Chrome", away: true }] })
+    step(mut a, .Pick { source: Choice { kind: APP, id: 9, title: "Chrome" } })
+    assert a.note is .Some(n) && !n.bad && n.fix == .Elsewhere && n.text.contains("Chrome")
+    // The first picture arrives, and the note stays.
+    media(mut a, Snapshot { capture: ON }, 101.0)
+    assert a.note is .Some(n) && n.fix == .Elsewhere
+    step(mut a, .Pick { source: Choice { kind: APP, id: 8, title: "Notes" } })
+    assert a.note is .None
+    step(mut a, .Pick { source: Choice { kind: WINDOW, id: 9, title: "Tab" } })
+    assert a.note is .None && a.source.kind == WINDOW
+}
+
+test "nothing can start while the source is gone" {
+    let a = ready()
+    media(mut a, Snapshot { capture: LOST }, 101.0)
+    assert !a.can_start()
+    step(mut a, .Start)
+    assert !a.stream.is_busy() && did(a, "connect") == 0
+}
+
+test "unplugging the microphone or camera turns it off, says so and keeps the stream" {
+    let a = ready()
+    step(mut a, .MicOnOff)
+    step(mut a, .CameraOnOff)
+    assert a.settings.mic == "mic-1" && a.settings.camera == "cam-1"
+    media(mut a, Snapshot { capture: ON, camera: ON, mic: ON }, 100.5)
+    let now = live(mut a)
+    media(mut a, Snapshot { mic: LOST, ..now }, 102.0)
+    assert !a.settings.mic_on && did(a, "mic") == 1 && a.stream.is_live()
+    assert a.note is .Some(n) && n.text.contains("can't hear you")
+    media(mut a, Snapshot { camera: LOST, mic: OFF, ..now }, 103.0)
+    assert !a.settings.camera_on && did(a, "camera") == 1 && a.stream.is_live()
+}
+
+test "another microphone never takes over by itself" {
+    let a = ready()
+    step(mut a, .MicOnOff)
+    step(mut a, .Plugged { devices: [Device { id: "mic-2", name: "Other microphone" }] })
+    assert !a.settings.mic_on
+}
+
+test "permission is asked when a device is first turned on, and a refusal is explained" {
+    let a = ready()
+    a.access = Access { screen: 1i32 }
+    step(mut a, .CameraOnOff)
+    assert did(a, "ask") == 1 && did(a, "camera") == 0
+    a.todo = []
+    step(mut a, .Allowed { access: Access { screen: 1i32, camera: 2i32 } })
+    assert !a.settings.camera_on
+    step(mut a, .CameraOnOff)
+    assert !a.settings.camera_on && did(a, "ask") == 0
+    assert a.note is .Some(n) && n.fix == .CameraSettings
+}
+
+test "privacy mode hides at once, silences the microphone if asked to, and undoes both" {
+    let a = ready()
+    step(mut a, .MicOnOff)
+    let _ = live(mut a)
+    assert !a.is_quiet()
+    step(mut a, .Private)
+    assert a.hidden && a.is_quiet() && did(a, "privacy") == 1 && did(a, "mute") == 1
+    assert a.stream.is_live()
+    step(mut a, .PrivateMic)
+    assert a.hidden && !a.is_quiet()
+    step(mut a, .Private)
+    assert !a.hidden && !a.is_quiet()
+}
+
+test "a mute from before privacy mode outlasts it" {
+    let a = ready()
+    step(mut a, .MicOnOff)
+    let _ = live(mut a)
+    step(mut a, .MicOnOff)
+    assert a.muted && a.settings.mic_on
+    step(mut a, .Private)
+    step(mut a, .Private)
+    assert a.muted && a.is_quiet()
+}
+
+test "stopping ends privacy mode, so the next stream doesn't start hidden by surprise" {
+    let a = ready()
+    let _ = live(mut a)
+    step(mut a, .Private)
+    step(mut a, .Stop)
+    assert !a.hidden && did(a, "privacy") == 2
+}
+
+test "privacy mode discards what is held back, after everything is covered, and only when it hides more" {
+    let a = ready()
+    let _ = live(mut a)
+    step(mut a, .Private)
+    assert did(a, "discard") == 1 && a.todo[a.todo.len() - 1] is .Discard
+    a.todo = []
+    step(mut a, .PrivateOptions { screen: true, camera: false, sound: true })
+    assert did(a, "discard") == 0
+    step(mut a, .PrivateOptions { screen: true, camera: true, sound: true })
+    assert did(a, "discard") == 1
+    step(mut a, .PrivateMic)
+    assert !a.settings.private_mic_off && did(a, "discard") == 1
+    step(mut a, .PrivateMic)
+    assert did(a, "discard") == 2
+    a.todo = []
+    step(mut a, .Private)
+    step(mut a, .PrivateOptions { screen: true, camera: false, sound: true })
+    step(mut a, .PrivateOptions { screen: true, camera: true, sound: true })
+    assert !a.hidden && did(a, "discard") == 0
+}
+
+test "the delay is off until it is chosen, and stays as it is under a live stream" {
+    let a = ready()
+    assert a.settings.privacy.delay == 0i32
+    step(mut a, .Delay { seconds: 4i32 })
+    assert a.settings.privacy.delay == 4i32 && did(a, "save") == 1
+    let _ = live(mut a)
+    assert a.stream.delay == 4.0
+    step(mut a, .Delay { seconds: 0i32 })
+    assert a.settings.privacy.delay == 4i32 && did(a, "save") == 0
+    assert a.note is .Some(n) && n.text.contains("Stop first")
+    step(mut a, .Stop)
+    step(mut a, .Delay { seconds: 0i32 })
+    step(mut a, .Start)
+    assert a.settings.privacy.delay == 0i32 && a.stream.delay == 0.0
+}
+
+test "closing the window quits, but asks first while live" {
+    let a = ready()
+    step(mut a, .CloseWindow)
+    assert did(a, "quit") == 1
+    let b = ready()
+    let _ = live(mut b)
+    step(mut b, .CloseWindow)
+    assert b.panel == .Quit && did(b, "quit") == 0 && b.stream.is_live()
+    step(mut b, .HideWindow)
+    assert !b.window && b.stream.is_live()
+    step(mut b, .ShowWindow)
+    step(mut b, .QuitNow)
+    assert did(b, "hangup") == 1 && did(b, "quit") == 1
+}
+
+test "quality and destination can't change under a live stream" {
+    let a = ready()
+    let _ = live(mut a)
+    step(mut a, .PickQuality { quality: .Hd720p30 })
+    step(mut a, .PickDestination { id: "other" })
+    assert a.settings.quality == .Hd1080p30 && a.settings.chosen == "destination-1" && did(a, "canvas") == 0
+}
+
+priv fn type_key(mut a: App, text: str) {
+    for c in cast.chars_of(text) {
+        let end = a.form.key.value.len()
+        let change = ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: end, caret: end }, text: c.clone() }
+        step(mut a, .FormKey { change })
+    }
+}
+
+test "a typed key only ever shows as bullets, and is wiped when the form closes" {
+    let a = ready()
+    step(mut a, .NewDestination)
+    type_key(mut a, "live_abc-123")
+    assert a.form.secret == "live_abc-123"
+    assert a.form.key.value == cast.mask(12) && !a.form.key.value.contains("a")
+    step(mut a, .Reveal)
+    assert a.form.key.value == "live_abc-123"
+    step(mut a, .Reveal)
+    assert a.form.key.value == cast.mask(12)
+    step(mut a, .Open { panel: .None })
+    assert a.form.secret.is_empty() && a.form.key.value.is_empty()
+}
+
+test "saving hands the key to the Keychain only, and an unchanged key stays" {
+    let a = ready()
+    step(mut a, .NewDestination)
+    step(mut a, .FormPlatform { platform: .Twitch })
+    type_key(mut a, "live_abc-123")
+    let id = a.form.id.clone()
+    step(mut a, .SaveForm)
+    assert a.panel == .None && did(a, "savekey") == 1 && a.settings.chosen == id
+    assert !std.json.encode(a.settings).contains("live_abc-123")
+    a.todo = []
+    step(mut a, .EditDestination { id: id.clone() })
+    step(mut a, .SaveForm)
+    assert a.panel == .Edit && a.form.problem == .Some(.NoKey)
+    step(mut a, .KeyKnown { id: id.clone(), found: true })
+    step(mut a, .SaveForm)
+    assert a.panel == .None && did(a, "savekey") == 0
+    step(mut a, .EditDestination { id })
+    step(mut a, .RemoveDestination)
+    assert did(a, "forgetkey") == 1
+}
+
+test "a missing key opens the destination instead of connecting" {
+    let a = ready()
+    step(mut a, .Start)
+    step(mut a, .NoKey { denied: false })
+    assert !a.stream.is_busy() && a.panel == .Edit && a.form.problem == .Some(.NoKey)
+}
+
+test "keys are kept, replaced and forgotten in the Keychain by destination" {
+    provide { std.sys.Host, ui.desktop.CredentialHost.Memory } {
+        ui.desktop.MemoryCredentialCtrl.reset()
+        save_key("destination-1", "first")?
+        save_key("destination-2", "second")?
+        save_key("destination-1", "third")?
+        assert read_key("destination-1")? == "third" && read_key("destination-2")? == "second"
+        forget_key("destination-1")?
+        forget_key("destination-1")?
+        assert ui.desktop.MemoryCredentialCtrl.count() == 1
+        let missing = try { let _ = read_key("destination-1")?; false } catch { ui.desktop.CredentialError.NotFound => true, _ => false }
+        assert missing
+    }
+}
+
+test "a shortcut needs a modifier and replaces the old one only when it is allowed" {
+    let a = ready()
+    assert shortcut_of(.Char { ch: 107u32 }, ui.Mods {}) is .None
+    let .Some(k) = shortcut_of(.Char { ch: 107u32 }, ui.Mods { cmd: true, shift: true }) else { return }
+    step(mut a, .Recorded { shortcut: k.clone() })
+    assert a.settings.shortcut == cast.Shortcut {}
+    step(mut a, .Record)
+    step(mut a, .Recorded { shortcut: k })
+    assert a.settings.shortcut.key == "K" && !a.recording
+}
+
+test "the preview is 16:9 and fits at every window size" {
+    for (w, h) in [(640.0f32, 520.0f32), (640.0f32, 480.0f32), (1200.0f32, 700.0f32), (700.0f32, 1200.0f32)] {
+        let s = preview_size(w, h, cast.WIDE)
+        assert std.f32.abs(s.w / s.h - 16.0f32 / 9.0f32) < 0.01f32
+        assert s.w <= w - 32.0f32 && s.h + 170.0f32 <= h + 1.0f32
+    }
+}
+
+fn fx(a: App) -> cast.Effects { a.settings.effects.clone() }
+
+test "smart zoom is on from the start, and every effect shows at once" {
+    let a = ready()
+    assert a.settings.effects.zoom && motion_of(a.settings, false).zoom_mode == motion.CLICK
+    step(mut a, .Effects { to: cast.Effects { mode: .Developer, ..fx(a) } })
+    assert did(a, "motion") == 1 && did(a, "style") == 1 && did(a, "save") == 1
+    assert motion_of(a.settings, false).zoom_mode == motion.DEVELOPER
+    a.todo = []
+    step(mut a, .Effects { to: cast.Effects { zoom: false, ..fx(a) } })
+    assert motion_of(a.settings, false).zoom_mode == motion.OFF
+}
+
+test "a slider is saved once, when its menu closes, and also when the window closes" {
+    let a = ready()
+    step(mut a, .Open { panel: .Effects })
+    for x in [1.7f32, 1.8f32, 1.9f32] { step(mut a, .Sliding { to: cast.Effects { scale: x, ..fx(a) } }) }
+    assert did(a, "motion") == 3 && did(a, "save") == 0
+    step(mut a, .Open { panel: .None })
+    assert did(a, "save") == 1 && a.settings.effects.scale == 1.9f32
+    step(mut a, .Sliding { to: cast.Effects { scale: 2.0, ..fx(a) } })
+    a.todo = []
+    step(mut a, .CloseWindow)
+    assert did(a, "save") == 1 && did(a, "quit") == 1
+}
+
+test "a vertical picture turns the canvas, but never under a stream or a recording" {
+    let a = ready()
+    step(mut a, .Effects { to: cast.Effects { layout: .Vertical, ..fx(a) } })
+    assert did(a, "canvas") == 1 && size_of(a.plan(), a.settings.effects) == (1080i32, 1920i32)
+    step(mut a, .Effects { to: cast.Effects { layout: .Full, ..fx(a) } })
+    let _ = live(mut a)
+    step(mut a, .Effects { to: cast.Effects { layout: .Vertical, ..fx(a) } })
+    assert did(a, "canvas") == 0 && a.settings.effects.layout == .Full && a.note is .Some(_)
+    // The other layouts can change while live.
+    step(mut a, .Effects { to: cast.Effects { layout: .Side, ..fx(a) } })
+    assert a.settings.effects.layout == .Side && did(a, "motion") == 1
+}
+
+test "shortcuts are only shown once macOS allows it" {
+    let a = ready()
+    step(mut a, .Effects { to: cast.Effects { keys: true, ..fx(a) } })
+    assert did(a, "ask") == 1 && a.note is .Some(n) && n.fix == .KeysSettings
+    assert style_of(a.settings, a.access).keys == 0i32
+    a.todo = []
+    step(mut a, .Allowed { access: Access { keys: 1i32, ..a.access } })
+    assert style_of(a.settings, a.access).keys == 1i32 && did(a, "style") == 1 && a.note is .None
+}
+
+test "there is never more than one cursor" {
+    let a = ready()
+    for c in [cast.Cursor.Native, .Smooth, .Presentation, .Spotlight] {
+        step(mut a, .Effects { to: cast.Effects { cursor: c, ..fx(a) } })
+        // The engine leaves macOS's own cursor out exactly when it draws one.
+        assert (style_of(a.settings, a.access).cursor != 0i32) == (c != .Native)
+    }
+}
+
+test "privacy mode always hides something" {
+    let a = ready()
+    step(mut a, .PrivateMic)
+    assert !a.settings.private_mic_off
+    step(mut a, .PrivateOptions { screen: false, camera: true, sound: false })
+    step(mut a, .PrivateOptions { screen: false, camera: false, sound: false })
+    assert a.settings.privacy.camera
+}
+
+test "the message is used while it is typed, and an empty one is never shown" {
+    let a = ready()
+    a.message.set("")
+    let start = ui.FieldSelection { anchor: 0, caret: 0 }
+    step(mut a, .Message { change: ui.FieldChange { operation: .Type, selection: start, text: "Lunch" } })
+    assert a.settings.privacy.text == "Lunch" && did(a, "privacy") == 1
+    a.message.set("")
+    step(mut a, .Message { change: ui.FieldChange { operation: .Type, selection: start, text: " " } })
+    assert a.settings.privacy.text == "Be right back."
+}
+
+test "protecting the app that is being shared stops sharing it" {
+    let a = ready()
+    step(mut a, .Pick { source: Choice { kind: APP, id: 9, title: "Passwords", bundle: "com.apple.Passwords" } })
+    a.todo = []
+    step(mut a, .ProtectApp { id: "com.apple.Passwords", name: "Passwords" })
+    assert !a.has_source() && did(a, "protect") == 1 && did(a, "share") == 1
+    assert protected_ids(a.settings) == std.bytes.of_str("com.apple.Passwords\n")
+    step(mut a, .ProtectApp { id: "com.apple.Passwords", name: "Passwords" })
+    assert a.settings.protected.is_empty()
+}
+
+test "a recording needs no stream or destination, only something to record" {
+    let a = begin(cast.Settings {}, Access { screen: 1i32 })
+    step(mut a, .Tape)
+    assert did(a, "record") == 0 && a.panel == .Sources
+    let b = ready()
+    b.settings.destinations = []
+    step(mut b, .Tape)
+    assert did(b, "record") == 1
+    media(mut b, Snapshot { capture: ON, record: RECORDING }, 101.0)
+    assert b.is_recording() && b.is_busy() && !b.stream.is_busy()
+    step(mut b, .Mark)
+    step(mut b, .Tape)
+    assert did(b, "mark") == 1 && did(b, "stoprecord") == 1
+    media(mut b, Snapshot { capture: ON, record: SAVED }, 102.0)
+    assert !b.is_recording() && b.note is .Some(n) && n.fix == .ShowFile
+}
+
+test "a recording that came with the stream ends with it, and one of its own goes on" {
+    let a = ready()
+    a.settings.recording.always = true
+    step(mut a, .Start)
+    step(mut a, .Began { attempt: 1u32 })
+    media(mut a, Snapshot { capture: ON, link: LINK_UP, link_attempt: 1u32 }, 101.0)
+    assert did(a, "record") == 1
+    media(mut a, Snapshot { capture: ON, link: LINK_UP, link_attempt: 1u32, record: RECORDING }, 101.5)
+    step(mut a, .Stop)
+    assert did(a, "stoprecord") == 1
+    let b = ready()
+    let now = live(mut b)
+    step(mut b, .Tape)
+    media(mut b, Snapshot { record: RECORDING, ..now }, 102.0)
+    b.todo = []
+    step(mut b, .Stop)
+    assert did(b, "stoprecord") == 0 && b.is_recording()
+}
+
+test "quitting while recording asks first, and quality can't change" {
+    let a = ready()
+    media(mut a, Snapshot { capture: ON, record: RECORDING }, 101.0)
+    a.todo = []
+    step(mut a, .PickQuality { quality: .Hd720p60 })
+    assert did(a, "canvas") == 0
+    step(mut a, .CloseWindow)
+    assert a.panel == .Quit && did(a, "quit") == 0
+}
+
+test "held view stays put" {
+    let a = ready()
+    step(mut a, .Lock)
+    assert a.locked && did(a, "motion") == 1 && motion_of(a.settings, a.locked).locked == 1i32
+}

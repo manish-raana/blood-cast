@@ -1,0 +1,221 @@
+/// The Effects menu, its finer settings, what recordings are like, and the apps that stay hidden.
+namespace bloodcast
+
+const EFFECTS_W: f32 = 324.0
+const LINE_W: f32 = EFFECTS_W - 12.0
+
+/// The value at `share` of the way from `low` to `high`, on a multiple of `step`.
+priv fn snapped(share: f32, low: f32, high: f32, step: f32) -> f32 { std.num.clamp(low + std.f32.round(std.num.clamp(share, 0.0, 1.0) * (high - low) / step) * step, low, high) }
+
+/// A slider in the window's own colours. It follows the pointer, and the arrow keys work, too.
+priv fn slider(mut v: ui.View<Msg>, key: str, label: str, value: f32, low: f32, high: f32, step: f32, w: f32, set: |f32| -> Msg) {
+    let thumb: f32 = 14.0
+    let share = std.num.clamp((value - low) / (high - low), 0.0, 1.0)
+    v.stack(key, ui.Box.fixed(w, 24.0)) { mut v =>
+        v.col("drawn", ui.Box { justify: .Center, ..ui.Box.fixed(w, 24.0) }) { mut v =>
+            let track = v.style(ui.Style { bg: .Some(rgb(0x48484Cu32)), radius: 1.5, clip_children: true, ..ui.Style.plain() })
+            v.row("track", ui.Box { style: track, ..ui.Box.fixed(w, 3.0) }) { mut v =>
+                let fill = v.style(ui.Style { bg: .Some(rgb(INK)), ..ui.Style.plain() })
+                v.rect("fill", ui.Box { style: fill, ..ui.Box.fixed((w - thumb) * share + thumb / 2.0, 3.0) })
+            }
+        }
+        v.col("place", ui.Box { pad: ui.Insets { left: (w - thumb) * share, top: 5.0 }, ..ui.Box.fixed(w, 24.0) }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(rgb(WHITE)), radius: thumb / 2.0, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.35, ..ui.Style.plain() })
+            v.rect("thumb", ui.Box { style: st, ..ui.Box.fixed(thumb, thumb) })
+        }
+        let none = ui.Color.clear()
+        let hit = v.style(ui.Style { bg: .Some(none), color: .Some(none), hover_color: .Some(none), pressed_color: .Some(none), font: ui.Font { size_pt: 1.0 }, radius: 6.0, ..ui.Style.plain() })
+        v.button_box("hit", label, .Fixed { pt: w }, .Fixed { pt: 24.0 }, hit, .Nothing)
+        v.describe_u64(0u8, std.f32.round(share * 100.0).to_u64())
+        v.on_drag { ev =>
+            if ev.kind is .Cancel { return .None }
+            let to = snapped((ev.x - ev.rect.x - thumb / 2.0) / std.num.max(ev.rect.w - thumb, 1.0), low, high, step)
+            if to == value { .None } else { .Some(set(to)) }
+        }
+        v.on_key(.Left, ui.Mods {}, set(std.num.max(value - step, low)))
+        v.on_key(.Down, ui.Mods {}, set(std.num.max(value - step, low)))
+        v.on_key(.Right, ui.Mods {}, set(std.num.min(value + step, high)))
+        v.on_key(.Up, ui.Mods {}, set(std.num.min(value + step, high)))
+    }
+}
+
+/// Label, slider and what it is set to.
+priv fn dial(mut v: ui.View<Msg>, key: str, label: str, text: str, value: f32, low: f32, high: f32, step: f32, set: |f32| -> Msg) {
+    v.row(key, ui.Box { h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, pad: sides(8.0, 0.0) }) { mut v =>
+        say(mut v, "label", label, 13.0, REGULAR, INK)
+        push(mut v, "push")
+        slider(mut v, "slider", label, value, low, high, step, 130.0, set)
+        v.row("value", ui.Box { w: .Fixed { pt: 40.0 }, justify: .End }) { mut v => say(mut v, "text", text, 12.0, DIGITS, DIM) }
+    }
+}
+priv fn named(mut v: ui.View<Msg>, key: str, label: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets { left: 8.0, right: 4.0 } }) { mut v =>
+        say(mut v, "label", label, 13.0, REGULAR, INK)
+        push(mut v, "push")
+        body(mut v)
+    }
+}
+/// A line that leads to more.
+priv fn onward(mut v: ui.View<Msg>, key: str, label: str, detail: str, w: f32, move msg: Msg) {
+    pressable(mut v, key, label, w, 32.0, surface(.Bare, true), move msg) { mut v =>
+        v.row("face", ui.Box { gap: 6.0, align: .Center, pad: sides(8.0, 0.0), ..ui.Box.fixed(w, 32.0) }) { mut v =>
+            say(mut v, "label", label, 13.0, REGULAR, INK)
+            push(mut v, "push")
+            if !detail.is_empty() { fitted(mut v, "detail", detail, w - 150.0, 12.0, REGULAR, DIM) }
+            symbol(mut v, "more", "chevron.right", 9.0, DIM)
+        }
+    }
+}
+
+/// `x` with `digits` decimals, 0 to 2.
+fn decimal(x: f32, digits: u64) -> str {
+    let k: u64 = if digits == 0 { 1 } else if digits == 1 { 10 } else { 100 }
+    let n = std.f32.round(x * k.to_f32()).to_u64()
+    if digits == 0 { return "$n" }
+    let rest = "${n % k}"
+    "${n / k}.${if digits == 2 && rest.len() == 1 { "0$rest" } else { rest }}"
+}
+
+priv fn effects_menu(a: App, mut v: ui.View<Msg>) {
+    let e = a.settings.effects
+    switch_row(mut v, "zoom", "Smart zoom", LINE_W, e.zoom, .Effects { to: cast.Effects { zoom: !e.zoom, ..e.clone() } })
+    if e.zoom {
+        v.row("modes", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, pad: sides(8.0, 0.0) }) { mut v =>
+            segments(mut v, "mode", ["Clicks", "Cursor", "Code"], match e.mode { .Click => 0, .Follow => 1, .Developer => 2 }, LINE_W - 16.0, { i => .Effects { to: cast.Effects { mode: if i == 0 { .Click } else if i == 1 { .Follow } else { .Developer }, ..e.clone() } } })
+        }
+        dial(mut v, "scale", "Zoom", "${decimal(e.scale, 1)}×", e.scale, 1.2, 3.0, 0.1, { x => .Sliding { to: cast.Effects { scale: x, ..e.clone() } } })
+    }
+    rule(mut v, "r1")
+    named(mut v, "cursor", "Cursor") { mut v =>
+        let at: u64 = match e.cursor { .Native => 0, .Smooth => 1, .Presentation => 2, .Spotlight => 3 }
+        segments(mut v, "style", ["Native", "Smooth", "Large", "Spotlight"], at, 256.0, { i => .Effects { to: cast.Effects { cursor: if i == 0 { .Native } else if i == 1 { .Smooth } else if i == 2 { .Presentation } else { .Spotlight }, ..e.clone() } } })
+    }
+    switch_row(mut v, "ripple", "Show clicks", LINE_W, e.ripple, .Effects { to: cast.Effects { ripple: !e.ripple, ..e.clone() } })
+    switch_row(mut v, "keys", "Show keyboard shortcuts", LINE_W, e.keys, .Effects { to: cast.Effects { keys: !e.keys, ..e.clone() } })
+    rule(mut v, "r2")
+    named(mut v, "layout", "Layout") { mut v =>
+        for l in cast.LAYOUTS { layout_button(mut v, l, l == e.layout, .Effects { to: cast.Effects { layout: l, ..e.clone() } }) }
+    }
+    named(mut v, "back", "Background") { mut v =>
+        for b in cast.BACKGROUNDS { swatch(mut v, b, b == e.background, .Effects { to: cast.Effects { background: b, ..e.clone() } }) }
+    }
+    rule(mut v, "r3")
+    onward(mut v, "more", "More…", "", LINE_W, .Open { panel: .More })
+}
+
+/// A drawing of the layout, made by the same code that places the real pictures.
+priv fn layout_button(mut v: ui.View<Msg>, l: cast.Layout, on: bool, move msg: Msg) {
+    let s = cast.Settings { camera_on: true, overlay: cast.Overlay { scale: .Large, shape: .Rounded } }
+    s.effects.layout = l
+    let c = motion_of(s, false)
+    let p = motion.plan(motion.Config { padding: if l == .Floating { 0.12 } else { 0.0 }, ..c }, 16.0 / 9.0)
+    pressable(mut v, "l${l.label()}", "Layout: ${l.label()}", 34.0, 28.0, ui.Style { radius: 6.0, bg: .Some(if on { rgb(0x3A3A3Eu32) } else { ui.Color.clear() }), ..surface(.Bare, true) }, move msg) { mut v =>
+        let h: f32 = 17.0
+        let w = if l == .Vertical { 11.0f32 } else { 28.0f32 }
+        v.row("face", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(34.0, 28.0) }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(rgb(0x55555Au32)), radius: 2.5, clip_children: true, ..ui.Style.plain() })
+            v.stack("page", ui.Box { style: st, ..ui.Box.fixed(w, h) }) { mut v =>
+                // The person fills the page in the presenter layout, so there the screen goes on top.
+                if l == .Presenter { part(mut v, "cam", p.cam, w, h, DIM); part(mut v, "screen", p.frame, w, h, INK) } else { part(mut v, "screen", p.frame, w, h, INK); if l != .Full && l != .Floating { part(mut v, "cam", p.cam, w, h, RED) } }
+            }
+        }
+    }
+}
+priv fn part(mut v: ui.View<Msg>, key: str, b: motion.Box, w: f32, h: f32, color: u32) {
+    v.col(key, ui.Box { pad: ui.Insets { left: b.x.to_f32() * w, top: b.y.to_f32() * h }, ..ui.Box.fixed(w, h) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(rgb(color)), radius: 1.0, ..ui.Style.plain() })
+        v.rect("box", ui.Box { style: st, ..ui.Box.fixed(b.w.to_f32() * w, b.h.to_f32() * h) })
+    }
+}
+
+priv fn swatch(mut v: ui.View<Msg>, b: cast.Background, on: bool, move msg: Msg) {
+    pressable(mut v, "b${b.label()}", "Background: ${b.label()}", 30.0, 28.0, surface(.Bare, true), move msg) { mut v =>
+        v.row("face", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(30.0, 28.0) }) { mut v =>
+            let (c, _) = b.colors()
+            let plain = b == .Graphite || b == .Ember || b == .Ocean
+            let st = v.style(ui.Style { bg: .Some(rgb(if plain { c } else { RAISED })), radius: 10.0, border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { rgb(WHITE) } else { glow(0.2) }), transition: quick(), ..ui.Style.plain() })
+            v.row("dot", ui.Box { style: st, align: .Center, justify: .Center, ..ui.Box.fixed(20.0, 20.0) }) { mut v =>
+                let name = match b { .None => "slash.circle", .Blur => "drop.fill", .Desktop => "display", .Picture => "photo", _ => "" }
+                if !name.is_empty() { symbol(mut v, "icon", name, 9.0, INK) }
+            }
+        }
+    }
+}
+
+const RING_COLORS: [u32; 5] = [0xFFFFFFu32, 0xFF3B30u32, 0xFF9F0Au32, 0x30D158u32, 0x0A84FFu32]
+const RING_NAMES: [str; 5] = ["White", "Red", "Orange", "Green", "Blue"]
+
+priv fn more_menu(a: App, mut v: ui.View<Msg>) {
+    let e = a.settings.effects
+    v.row("top", ui.Box { h: .Fixed { pt: 34.0 }, gap: 4.0, align: .Center }) { mut v =>
+        icon_button(mut v, "back", "chevron.left", "Back to Effects", 28.0, 11.0, DIM, .Bare, .Open { panel: .Effects })
+        say(mut v, "title", "More effects", 13.0, SEMI, INK)
+    }
+    v.scroll("list", ui.Box { gap: 1.0, ..ui.Box.fill() }) { mut v =>
+        heading(mut v, "h1", "Zoom")
+        dial(mut v, "in", "Zoom in", "${decimal(e.zoom_in, 2)} s", e.zoom_in, 0.15, 1.5, 0.05, { x => .Sliding { to: cast.Effects { zoom_in: x, ..e.clone() } } })
+        dial(mut v, "out", "Zoom out", "${decimal(e.zoom_out, 2)} s", e.zoom_out, 0.15, 2.0, 0.05, { x => .Sliding { to: cast.Effects { zoom_out: x, ..e.clone() } } })
+        dial(mut v, "hold", "Stay for", "${decimal(e.hold, 1)} s", e.hold, 1.0, 10.0, 0.5, { x => .Sliding { to: cast.Effects { hold: x, ..e.clone() } } })
+        dial(mut v, "zone", "Calm area", "${decimal(e.dead_zone * 100.0, 0)}%", e.dead_zone, 0.0, 0.9, 0.05, { x => .Sliding { to: cast.Effects { dead_zone: x, ..e.clone() } } })
+        switch_row(mut v, "hold-view", "Hold this view  ${LOCK.label()}", LINE_W, a.locked, .Lock)
+        if e.mode == .Developer && a.access.caret != 1i32 { onward(mut v, "caret", "Follow the text cursor", "Needs Accessibility", LINE_W, .AskCaret) }
+        heading(mut v, "h2", "Cursor")
+        dial(mut v, "size", "Size", "${decimal(e.cursor_size, 1)}×", e.cursor_size, 0.5, 4.0, 0.1, { x => .Sliding { to: cast.Effects { cursor_size: x, ..e.clone() } } })
+        named(mut v, "color", "Highlight color") { mut v =>
+            for i in 0..RING_COLORS.len() {
+                let on = RING_COLORS[i] == e.cursor_color
+                pressable(mut v, "c$i", "Highlight color: ${RING_NAMES[i]}", 28.0, 28.0, surface(.Bare, true), .Effects { to: cast.Effects { cursor_color: RING_COLORS[i], ..e.clone() } }) { mut v =>
+                    v.row("face", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(28.0, 28.0) }) { mut v =>
+                        let st = v.style(ui.Style { bg: .Some(rgb(RING_COLORS[i])), radius: 8.0, border_w: if on { 2.5 } else { 0.0 }, border: .Some(rgb(0x6E6E73u32)), ..ui.Style.plain() })
+                        v.rect("dot", ui.Box { style: st, ..ui.Box.fixed(16.0, 16.0) })
+                    }
+                }
+            }
+        }
+        switch_row(mut v, "idle", "Hide when it doesn't move", LINE_W, e.cursor_hides, .Effects { to: cast.Effects { cursor_hides: !e.cursor_hides, ..e.clone() } })
+        heading(mut v, "h3", "Keyboard shortcuts")
+        named(mut v, "at", "Position") { mut v =>
+            segments(mut v, "where", ["Bottom", "Left", "Top"], match e.keys_at { .Bottom => 0, .Left => 1, .Top => 2 }, 190.0, { i => .Effects { to: cast.Effects { keys_at: if i == 0 { .Bottom } else if i == 1 { .Left } else { .Top }, ..e.clone() } } })
+        }
+        dial(mut v, "ksize", "Size", "${decimal(e.keys_size, 1)}×", e.keys_size, 0.6, 2.0, 0.1, { x => .Sliding { to: cast.Effects { keys_size: x, ..e.clone() } } })
+        heading(mut v, "h4", "Around the screen")
+        dial(mut v, "pad", "Space", "${decimal(e.padding * 100.0, 0)}%", e.padding, 0.02, 0.2, 0.01, { x => .Sliding { to: cast.Effects { padding: x, ..e.clone() } } })
+        dial(mut v, "round", "Corners", "${decimal(e.radius * 1000.0, 0)}", e.radius, 0.0, 0.08, 0.002, { x => .Sliding { to: cast.Effects { radius: x, ..e.clone() } } })
+        switch_row(mut v, "shadow", "Shadow", LINE_W, e.shadow, .Effects { to: cast.Effects { shadow: !e.shadow, ..e.clone() } })
+        switch_row(mut v, "border", "Border", LINE_W, e.border, .Effects { to: cast.Effects { border: !e.border, ..e.clone() } })
+        if e.background == .Picture { onward(mut v, "picture", "Choose picture…", "", LINE_W, .PickPicture) }
+    }
+}
+
+priv fn recording_menu(a: App, mut v: ui.View<Msg>) {
+    let r = a.settings.recording
+    let w = 268.0
+    switch_row(mut v, "always", "Record every stream", w, r.always, .RecordingOptions { to: cast.Recording { always: !r.always, ..r.clone() } })
+    switch_row(mut v, "high", "Higher quality without a stream", w, r.high, .RecordingOptions { to: cast.Recording { high: !r.high, ..r.clone() } })
+    switch_row(mut v, "notes", "Save cursor and zoom data", w, r.notes, .RecordingOptions { to: cast.Recording { notes: !r.notes, ..r.clone() } })
+    named(mut v, "file", "File") { mut v => segments(mut v, "kind", ["MP4", "MOV"], if r.file == .Mov { 1 } else { 0 }, 120.0, { i => .RecordingOptions { to: cast.Recording { file: if i == 0 { .Mp4 } else { .Mov }, ..r.clone() } } }) }
+    let parts = r.folder.split("/")
+    onward(mut v, "folder", "Folder", if r.folder.is_empty() { "Movies/BloodCast" } else { parts[parts.len() - 1].clone() }, w, .PickFolder)
+}
+
+/// Running apps, and those chosen before, with a tick on each one that stays hidden.
+priv fn apps_sheet(a: App, mut v: ui.View<Msg>) {
+    v.row("top", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets { left: 8.0, right: 2.0 } }) { mut v =>
+        say(mut v, "title", "Protected apps", 15.0, SEMI, INK)
+        push(mut v, "push")
+        icon_button(mut v, "close", "xmark", "Close", 30.0, 11.0, DIM, .Bare, .Open { panel: .None })
+    }
+    v.col("about", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 } }) { mut v => v.text_box("text", "Viewers never see these apps when you share a display. Private browser windows can't be told apart, so protect the whole browser.", .Fill, .Hug, ink(mut v, 12.0, REGULAR, DIM)) }
+    if a.access.screen != 1i32 { v.col("wait", ui.Box { pad: sides(8.0, 4.0) }) { mut v => v.text_box("text", "Allow screen recording first to see your apps here.", .Fill, .Hug, ink(mut v, 13.0, REGULAR, INK)) }; return }
+    v.scroll("list", ui.Box { gap: 1.0, ..ui.Box.fill() }) { mut v =>
+        for i in 0..a.settings.protected.len() {
+            let p = a.settings.protected[i]
+            choice(mut v, "p$i", p.name, "", 376.0, true, .ProtectApp { id: p.id.clone(), name: p.name.clone() })
+        }
+        for i in 0..a.sources.len() {
+            let s = a.sources[i]
+            if s.kind != APP || s.bundle.is_empty() || a.settings.is_protected(s.bundle) { continue }
+            choice(mut v, "a$i", s.title, "", 376.0, false, .ProtectApp { id: s.bundle.clone(), name: s.title.clone() })
+        }
+    }
+}

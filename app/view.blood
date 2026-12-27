@@ -1,0 +1,350 @@
+/// The window: header, preview, controls and the bottom row. Drawing never changes the state; every
+/// control sends a `Msg`.
+namespace bloodcast
+
+const HEAD: f32 = 40.0
+const SIDE: f32 = 16.0
+const GAP: f32 = 14.0
+const BAR: f32 = 38.0
+const FOOT: f32 = 44.0
+const BELOW: f32 = 20.0
+const PREVIEW_SLOT: u32 = 1u32
+
+const SOURCE_W: f32 = 196.0
+const CAMERA_W: f32 = 68.0
+const MIC_W: f32 = 112.0
+const DESTINATION_W: f32 = 196.0
+const QUALITY_W: f32 = 112.0
+const GO_W: f32 = 148.0
+const FX_W: f32 = 98.0
+const REC_W: f32 = 72.0
+
+/// The preview's size in a window `w` by `h`: the picture's shape, as large as fits.
+pub fn preview_size(w: f32, h: f32, aspect: f32) -> ui.Size {
+    let room_h = h - HEAD - GAP - BAR - GAP - FOOT - BELOW
+    let pw = std.num.max(std.num.min(w - SIDE * 2.0, room_h * aspect), 160.0 * std.num.min(aspect, 1.0))
+    ui.Size { w: pw, h: std.f32.round(pw / aspect) }
+}
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let back = v.style(ui.Style.plain().with_bg(rgb(BACK)))
+    v.stack("app", ui.Box { style: back, ..ui.Box.fill() }) { mut v =>
+        v.col("window", ui.Box { ..ui.Box.fill() }) { mut v =>
+            header(a, mut v)
+            v.stack("middle", ui.Box { ..ui.Box.fill() }) { mut v =>
+                v.row("place", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => preview(a, mut v) }
+                if a.stats {
+                    let m = a.media
+                    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(tint(BACK, 0.8)), radius: 6.0, ..ui.Style.plain() })
+                    v.col("stats", ui.Box { pad: ui.Insets { left: SIDE + 8.0, top: 8.0 }, w: .Hug, h: .Hug }) { mut v =>
+                        v.col("box", ui.Box { style: st, pad: sides(8.0, 6.0), w: .Hug, h: .Hug }) { mut v =>
+                            say(mut v, "a", "capture ${decimal(m.capture_fps, 0)}  output ${decimal(m.output_fps, 1)} fps  zoom ${decimal(m.zoom, 2)}", 11.0, DIGITS, INK)
+                            say(mut v, "b", "draw ${decimal(m.render_ms, 2)} ms  encode ${decimal(m.encode_ms, 1)} ms  dropped ${m.frames_dropped}", 11.0, DIGITS, INK)
+                            say(mut v, "c", "memory ${decimal(m.memory_mb, 0)} MB  sending ${m.bitrate_kbps} Kbps", 11.0, DIGITS, INK)
+                        }
+                    }
+                }
+                // As wide as the window, so it can be read over a tall picture, too.
+                if a.note is .Some(n) { note(n, ui.Size { w: a.win_w - SIDE * 2.0, h: a.preview().h }, mut v) }
+            }
+            v.col("low", ui.Box { gap: GAP, pad: ui.Insets { left: SIDE, top: GAP, right: SIDE, bottom: BELOW } }) { mut v =>
+                controls(a, mut v)
+                foot(a, mut v)
+            }
+        }
+        panels(a, mut v)
+    }
+    v.key(.Escape, ui.Mods {}, .Open { panel: .None })
+    v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, .Open { panel: .Settings })
+}
+
+priv fn header(a: App, mut v: ui.View<Msg>) {
+    v.row("header", ui.Box { h: .Fixed { pt: HEAD }, gap: 7.0, align: .Center, pad: ui.Insets { left: 80.0, right: 11.0, bottom: 7.0 } }) { mut v =>
+        mark(mut v)
+        say(mut v, "name", NAME, 13.0, SEMI, INK)
+        push(mut v, "push")
+        status(a, mut v)
+        icon_button(mut v, "settings", "gearshape", "Settings", 30.0, 14.0, DIM, .Bare, .Open { panel: .Settings })
+    }
+}
+
+/// The small BloodCast icon: a drop with a lens in it.
+priv fn mark(mut v: ui.View<Msg>) {
+    v.stack("mark", ui.Box.fixed(18.0, 20.0)) { mut v =>
+        v.system_symbol("drop", "drop.fill", 18.0, 15.0, 1u8, .Color { color: rgb(RED) })
+        v.decorative()
+        v.col("lens", ui.Box { pad: ui.Insets { left: 6.5, top: 9.5 }, ..ui.Box.fixed(18.0, 20.0) }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(rgb(WHITE)), radius: 2.5, ..ui.Style.plain() })
+            v.rect("dot", ui.Box { style: st, ..ui.Box.fixed(5.0, 5.0) })
+        }
+    }
+}
+
+priv fn dot(mut v: ui.View<Msg>, key: str, color: u32, size: f32) {
+    let st = v.style(ui.Style { bg: .Some(rgb(color)), radius: size / 2.0, ..ui.Style.plain() })
+    v.rect(key, ui.Box { style: st, ..ui.Box.fixed(size, size) })
+    v.decorative()
+}
+
+/// One quiet line about the connection.
+priv fn status(a: App, mut v: ui.View<Msg>) {
+    let s = a.stream
+    v.row("status", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: ui.Insets { right: 4.0 } }) { mut v =>
+        if a.hidden { symbol(mut v, "hidden", "eye.slash.fill", 11.0, ORANGE); say(mut v, "paused", "Paused", 12.0, MEDIUM, ORANGE); space(mut v, "gap", 4.0, 1.0) }
+        if a.locked { symbol(mut v, "locked", "lock.fill", 10.0, DIM); say(mut v, "held", "View held", 12.0, MEDIUM, DIM); space(mut v, "gap2", 4.0, 1.0) }
+        match s.phase {
+            .Idle => {}
+            .Connecting { .. } => { ui.kit.spinner(mut v, "spin", 12.0, rgb(DIM)); say(mut v, "text", "Connecting", 12.0, MEDIUM, DIM) }
+            .Live => {
+                dot(mut v, "dot", RED, 7.0)
+                say(mut v, "live", "LIVE", 12.0, SEMI, RED)
+                say(mut v, "time", cast.clock(s.elapsed(a.now)), 12.0, DIGITS, INK)
+            }
+            .Waiting { .. } | .Reconnecting { .. } => {
+                ui.kit.spinner(mut v, "spin", 12.0, rgb(ORANGE))
+                say(mut v, "text", "Reconnecting, try ${s.tries} of ${cast.MAX_TRIES}", 12.0, MEDIUM, ORANGE)
+            }
+            .Failed { .. } => { dot(mut v, "dot", RED, 7.0); say(mut v, "text", "Not connected", 12.0, MEDIUM, DIM) }
+        }
+    }
+}
+
+priv fn preview(a: App, mut v: ui.View<Msg>) {
+    let size = a.preview()
+    let st = v.style(ui.Style { bg: .Some(rgb(0x1C1C1Eu32)), border_w: 1.0, border: .Some(line()), radius: 12.0, clip_children: true, ..ui.Style.plain() })
+    v.stack("preview", ui.Box { style: st, ..ui.Box.fixed(size.w, size.h) }) { mut v =>
+        if a.seen { if ui.ExternalSlot.new(PREVIEW_SLOT) is .Some(s) { v.image("picture", ui.Size { w: size.w - 2.0, h: size.h - 2.0 }, ui.ImageId.external(s)) } }
+        if !a.has_source() { empty(a, mut v) } else if !a.seen && a.media.capture <= STARTING {
+            v.row("wait", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => ui.kit.spinner(mut v, "spin", 18.0, rgb(DIM)) }
+        } else if !a.seen { lost(mut v) }
+        if a.seen && a.settings.camera_on && a.media.camera == ON && !a.hidden && !a.settings.effects.layout.places_camera() { webcam(a, size, mut v) }
+    }
+}
+
+priv fn empty(a: App, mut v: ui.View<Msg>) {
+    v.col("empty", ui.Box { gap: 14.0, align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v =>
+        if !a.seen { symbol(mut v, "icon", "display", 34.0, 0x6E6E73u32) }
+        button(mut v, "choose", "Choose a screen", .Hug, 34.0, .Quiet, true, .Open { panel: .Sources })
+    }
+}
+
+priv fn lost(mut v: ui.View<Msg>) {
+    v.row("lost", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => symbol(mut v, "icon", "display.trianglebadge.exclamationmark", 34.0, 0x6E6E73u32) }
+}
+
+/// A clear handle over the webcam picture. The picture itself is part of the preview, so what is
+/// dragged here is exactly what viewers see.
+priv fn webcam(a: App, size: ui.Size, mut v: ui.View<Msg>) {
+    let o = a.settings.overlay
+    let r = o.area(aspect_of(a.settings.effects))
+    // A webcam that moves by itself says where it is.
+    if a.settings.effects.cam_smart && a.media.cam_x > 0.0 { r.x = a.media.cam_x; r.y = a.media.cam_y }
+    let (w, h) = (r.w * size.w, r.h * size.h)
+    v.col("webcam", ui.Box { pad: ui.Insets { left: r.x * size.w - 1.0, top: r.y * size.h - 1.0 }, ..ui.Box.fill() }) { mut v =>
+        let none = ui.Color.clear()
+        let st = v.style(ui.Style { bg: .Some(none), color: .Some(none), hover_color: .Some(none), pressed_color: .Some(none), border_w: 1.5, border: .Some(tint(WHITE, 0.16)), hover_border: .Some(tint(WHITE, 0.6)), pressed_border: .Some(rgb(WHITE)), radius: o.radius() * h, transition: quick(), ..ui.Style.plain() })
+        v.button_box("handle", "Webcam picture, drag to move", .Fixed { pt: w }, .Fixed { pt: h }, st, .Nothing)
+        v.on_drag { ev => match ev.kind {
+            .Start | .Move => .Some(.Move {
+                x: (ev.rect.x + ev.rect.w / 2.0 + ev.x - ev.start_x - preview_x(a)) / size.w
+                y: (ev.rect.y + ev.rect.h / 2.0 + ev.y - ev.start_y - preview_y(a)) / size.h
+            })
+            _ => .Some(.Moved)
+        } }
+    }
+}
+fn App.preview(a: App) -> ui.Size { preview_size(a.win_w, a.win_h, aspect_of(a.settings.effects)) }
+fn preview_x(a: App) -> f32 { (a.win_w - a.preview().w) / 2.0 }
+fn preview_y(a: App) -> f32 { HEAD + (a.win_h - HEAD - GAP - BAR - GAP - FOOT - BELOW - a.preview().h) / 2.0 }
+
+priv fn note(n: Note, size: ui.Size, mut v: ui.View<Msg>) {
+    v.col("notes", ui.Box { justify: .End, align: .Center, pad: ui.Insets { bottom: 12.0 }, ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, bg: .Some(rgb(RAISED)), border_w: 1.0, border: .Some(glow(0.12)), radius: 10.0, shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.35, fade_enter: true, transition: quick(), ..ui.Style.plain() })
+        let f = font(12.5, REGULAR)
+        let extra = if n.fix == .None { 76.0 } else { 220.0 }
+        let full = v.measure_text(n.text, f)
+        let w = std.num.min(full + extra, size.w - 24.0)
+        // Two lines when one is too short for it.
+        let two = full + extra > size.w - 24.0
+        v.row("note", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: if two { 52.0 } else { 40.0 } }, gap: 8.0, align: .Center, style: st, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
+            symbol(mut v, "icon", if n.bad { "exclamationmark.triangle.fill" } else { "info.circle.fill" }, 12.0, if n.bad { ORANGE } else { DIM })
+            v.text_box("text", n.text, .Fill, .Hug, ink(mut v, 12.5, REGULAR, INK))
+            if n.fix != .None { button(mut v, "fix", n.fix.label(), .Hug, 28.0, .Bare, true, .Fix) }
+            icon_button(mut v, "close", "xmark", "Dismiss", 26.0, 10.0, DIM, .Bare, .Dismiss)
+        }
+    }
+}
+
+/// Where each control starts, so its panel can open above it.
+fn camera_x() -> f32 { SIDE + SOURCE_W + 8.0 }
+fn mic_x() -> f32 { camera_x() + CAMERA_W + 8.0 }
+
+priv fn controls(a: App, mut v: ui.View<Msg>) {
+    v.row("controls", ui.Box { h: .Fixed { pt: BAR }, gap: 8.0, align: .Center }) { mut v =>
+        let title = if a.has_source() { a.source.title.clone() } else { "Choose a screen" }
+        let name = if a.source.kind == WINDOW { "macwindow" } else if a.source.kind == APP { "app.dashed" } else { "display" }
+        select(mut v, "source", "Screen to share: $title", name, title, SOURCE_W, BAR, a.panel == .Sources, true, .Open { panel: .Sources })
+        device_button(mut v, "camera", if a.settings.camera_on { "video.fill" } else { "video.slash" }, "Camera, ${on_off(a.settings.camera_on)}", "Choose a camera", CAMERA_W, a.settings.camera_on, 0.0, false, a.panel == .Camera, .CameraOnOff, .Open { panel: .Camera })
+        let heard = !a.is_quiet()
+        device_button(mut v, "mic", if heard { "mic.fill" } else { "mic.slash" }, "Microphone, ${on_off(heard)}", "Choose a microphone", MIC_W, heard, if heard { a.media.mic_level } else { 0.0 }, true, a.panel == .Mic, .MicOnOff, .Open { panel: .Mic })
+        let sound = a.settings.computer_sound
+        tool(mut v, "sound", if sound { "speaker.wave.2.fill" } else { "speaker.slash" }, "Computer sound, ${on_off(sound)}", if sound { INK } else { DIM }, .SoundOnOff)
+        effects_button(a, mut v)
+        push(mut v, "push")
+        tool(mut v, "private", if a.hidden { "eye.slash.fill" } else { "eye.slash" }, "Privacy mode, ${on_off(a.hidden)}", if a.hidden { ORANGE } else { DIM }, .Private)
+    }
+}
+fn effects_x(a: App) -> f32 { std.num.min(mic_x() + MIC_W + 8.0 + BAR + 8.0, a.win_w - EFFECTS_W - 12.0) }
+
+priv fn effects_button(a: App, mut v: ui.View<Msg>) {
+    let open = a.panel == .Effects || a.panel == .More
+    let look = surface(.Quiet, true)
+    pressable(mut v, "effects", "Effects", FX_W, BAR, ui.Style { bg: if open { look.hover_bg } else { look.bg }, ..look }, .Open { panel: .Effects }) { mut v =>
+        v.row("face", ui.Box { gap: 8.0, align: .Center, justify: .Center, ..ui.Box.fixed(FX_W, BAR) }) { mut v =>
+            symbol(mut v, "icon", "plus.magnifyingglass", 13.0, if a.settings.effects.zoom { INK } else { DIM })
+            say(mut v, "text", "Effects", 13.0, MEDIUM, INK)
+        }
+    }
+}
+fn on_off(on: bool) -> str { if on { "on" } else { "off" } }
+
+priv fn tool(mut v: ui.View<Msg>, key: str, name: str, label: str, color: u32, move msg: Msg) { icon_button(mut v, key, name, label, BAR, 14.0, color, .Quiet, move msg) }
+
+/// A button that opens a list: symbol, current choice, chevron.
+priv fn select(mut v: ui.View<Msg>, key: str, label: str, name: str, text: str, w: f32, h: f32, open: bool, on: bool, move msg: Msg) {
+    let look = surface(.Quiet, on)
+    let st = ui.Style { bg: if open { look.hover_bg } else { look.bg }, ..look }
+    pressable(mut v, key, label, w, h, st, if on { move msg } else { .Nothing }) { mut v =>
+        v.row("face", ui.Box { gap: 8.0, align: .Center, pad: sides(11.0, 0.0), ..ui.Box.fixed(w, h) }) { mut v =>
+            if !name.is_empty() { symbol(mut v, "icon", name, 13.0, INK) }
+            fitted(mut v, "text", text, w - (if name.is_empty() { 52.0 } else { 80.0 }), 13.0, MEDIUM, INK)
+            push(mut v, "push")
+            symbol(mut v, "more", "chevron.up.chevron.down", 8.5, DIM)
+        }
+    }
+}
+
+/// One shape, two buttons: the left side turns the device on and off, the right side picks another.
+priv fn device_button(mut v: ui.View<Msg>, key: str, name: str, label: str, list_label: str, w: f32, on: bool, level: f32, meter: bool, open: bool, move msg: Msg, move list: Msg) {
+    let shape = v.style(ui.Style { bg: .Some(rgb(SURFACE)), border_w: 1.0, border: .Some(line()), radius: 8.0, clip_children: true, ..ui.Style.plain() })
+    v.row(key, ui.Box { style: shape, ..ui.Box.fixed(w, BAR) }) { mut v =>
+        let part = ui.Style { radius: 7.0, ..surface(.Bare, true) }
+        let left = w - 28.0
+        pressable(mut v, "toggle", label, left, BAR - 2.0, part, move msg) { mut v =>
+            v.row("face", ui.Box { gap: 9.0, align: .Center, pad: ui.Insets { left: 11.0 }, ..ui.Box.fixed(left, BAR - 2.0) }) { mut v =>
+                symbol(mut v, "icon", name, 14.0, if on { INK } else { DIM })
+                if meter { bars(mut v, level, on) }
+            }
+        }
+        pressable(mut v, "list", list_label, 26.0, BAR - 2.0, ui.Style { bg: if open { .Some(rgb(RAISED)) } else { part.bg }, ..part }, move list) { mut v =>
+            v.row("face", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(26.0, BAR - 2.0) }) { mut v => symbol(mut v, "icon", "chevron.down", 8.5, DIM) }
+        }
+    }
+}
+
+/// The microphone's level right now, as five small bars.
+priv fn bars(mut v: ui.View<Msg>, level: f32, on: bool) {
+    v.row("bars", ui.Box { w: .Hug, h: .Fixed { pt: 14.0 }, gap: 2.5, align: .Center }) { mut v =>
+        for i in 0..5 {
+            let at = (i.to_f32() + 0.5) / 5.0
+            let lit = on && level >= at * 0.9
+            let st = v.style(ui.Style { bg: .Some(if lit { rgb(if i == 4 { ORANGE } else { GREEN }) } else { glow(0.14) }), radius: 1.5, ..ui.Style.plain() })
+            v.rect("b$i", ui.Box { style: st, ..ui.Box.fixed(3.0, 6.0 + i.to_f32() * 2.0) })
+        }
+    }
+    v.decorative()
+}
+
+priv fn foot(a: App, mut v: ui.View<Msg>) {
+    v.row("foot", ui.Box { h: .Fixed { pt: FOOT }, gap: 8.0, align: .Center }) { mut v =>
+        if a.stream.is_busy() { numbers(a, mut v) } else if a.is_recording() {
+            // As wide as what it replaces, so the record button stays under the pointer.
+            v.row("about", ui.Box { w: .Fixed { pt: DESTINATION_W + QUALITY_W + 8.0 }, align: .Center }) { mut v => say(mut v, "text", "Recording. Nothing is being streamed.", 13.0, REGULAR, DIM) }
+        } else {
+            let d = a.settings.destination()
+            let title = if d is .Some(d) { d.title() } else { "Add destination" }
+            select(mut v, "destination", "Destination: $title", if d is .Some(_) { "" } else { "plus" }, title, DESTINATION_W, FOOT, a.panel == .Destinations, true, if d is .Some(_) { .Open { panel: .Destinations } } else { .NewDestination })
+            select(mut v, "quality", "Quality: ${a.settings.quality.label()}", "", a.settings.quality.label(), QUALITY_W, FOOT, a.panel == .Quality, true, .Open { panel: .Quality })
+        }
+        record_button(a, mut v)
+        push(mut v, "push")
+        match a.stream.phase {
+            .Idle | .Failed { .. } => button(mut v, "start", "Start Streaming", .Fixed { pt: GO_W }, FOOT, .Main, a.can_start() || !a.has_source(), .Start)
+            .Connecting { .. } => button(mut v, "cancel", "Cancel", .Fixed { pt: GO_W }, FOOT, .Quiet, true, .Stop)
+            _ => stop_button(mut v, "stop", "Stop", GO_W, FOOT)
+        }
+    }
+}
+
+/// Records on this Mac, with or without a stream.
+priv fn record_button(a: App, mut v: ui.View<Msg>) {
+    let on = a.is_recording()
+    let w = if on { 86.0 } else { REC_W }
+    let shape = v.style(ui.Style { bg: .Some(rgb(SURFACE)), border_w: 1.0, border: .Some(line()), radius: 8.0, clip_children: true, ..ui.Style.plain() })
+    v.row("tape", ui.Box { style: shape, ..ui.Box.fixed(w, FOOT) }) { mut v =>
+        let part = ui.Style { radius: 7.0, ..surface(.Bare, true) }
+        let left = if on { w - 2.0 } else { w - 28.0 }
+        pressable(mut v, "toggle", if on { "Stop recording" } else { "Record on this Mac" }, left, FOOT - 2.0, part, .Tape) { mut v =>
+            v.row("face", ui.Box { gap: 7.0, align: .Center, justify: .Center, ..ui.Box.fixed(left, FOOT - 2.0) }) { mut v =>
+                if on { symbol(mut v, "icon", "stop.fill", 10.0, RED); say(mut v, "time", cast.clock(a.media.record_seconds.to_f64()), 12.0, DIGITS, INK) } else { symbol(mut v, "icon", "record.circle", 16.0, INK) }
+            }
+        }
+        if !on {
+            pressable(mut v, "list", "Recording options", 26.0, FOOT - 2.0, ui.Style { bg: if a.panel == .Recording { .Some(rgb(RAISED)) } else { part.bg }, ..part }, .Open { panel: .Recording }) { mut v =>
+                v.row("face", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(26.0, FOOT - 2.0) }) { mut v => symbol(mut v, "icon", "chevron.down", 8.5, DIM) }
+            }
+        }
+    }
+}
+
+priv fn stop_button(mut v: ui.View<Msg>, key: str, label: str, w: f32, h: f32) {
+    pressable(mut v, key, "Stop streaming", w, h, surface(.Quiet, true), .Stop) { mut v =>
+        v.row("face", ui.Box { gap: 7.0, align: .Center, justify: .Center, ..ui.Box.fixed(w, h) }) { mut v =>
+            symbol(mut v, "icon", "stop.fill", 12.0, RED)
+            say(mut v, "text", label, 13.0, SEMI, INK)
+        }
+    }
+}
+
+/// What is really going out, measured by the connection.
+priv fn numbers(a: App, mut v: ui.View<Msg>) {
+    let title = (a.settings.destination() ?? cast.Destination {}).title()
+    v.row("numbers", ui.Box { w: .Hug, gap: 22.0, align: .Center, pad: ui.Insets { left: 2.0 } }) { mut v =>
+        match a.stream.phase {
+            .Live => {
+                number(mut v, "rate", cast.bitrate(a.media.bitrate_kbps), "Sending", INK, 72.0)
+                let h = a.health()
+                number(mut v, "health", h.label(), "Health", match h { .Good => GREEN, .Fair => ORANGE, .Poor => RED }, 40.0)
+                number(mut v, "dropped", "${a.media.frames_dropped}", "Dropped frames", INK, 100.0)
+            }
+            .Waiting { at } => number(mut v, "next", "${std.num.max(at - a.now, 0.0).to_u64() + 1} s", "Next try", INK, 80.0)
+            _ => number(mut v, "to", cut(mut v, title, 200.0, font(13.0, SEMI)), if a.stream.is_retrying() { "Reconnecting to" } else { "Connecting to" }, INK, 200.0)
+        }
+    }
+}
+/// `w` is fixed, so a changing number doesn't push the others around.
+priv fn number(mut v: ui.View<Msg>, key: str, value: str, label: str, color: u32, w: f32) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, gap: 1.0 }) { mut v =>
+        say(mut v, "value", value, 13.0, DIGITS, color)
+        say(mut v, "label", label, 11.0, REGULAR, DIM)
+    }
+}
+
+/// The small floating controls shown while streaming, if the person wants them. The window is left
+/// out of every screen capture.
+pub const FLOAT_W: f32 = 236.0
+pub const FLOAT_H: f32 = 44.0
+pub fn draw_floating(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(rgb(SURFACE)), border_w: 1.0, border: .Some(glow(0.12)), radius: 12.0, ..ui.Style.plain() })
+    v.row("float", ui.Box { style: st, gap: 4.0, align: .Center, pad: ui.Insets { left: 12.0, right: 6.0 }, ..ui.Box.fill() }) { mut v =>
+        dot(mut v, "dot", if a.stream.is_live() { RED } else { ORANGE }, 7.0)
+        space(mut v, "gap", 2.0, 1.0)
+        say(mut v, "time", cast.clock(a.stream.elapsed(a.now)), 12.0, DIGITS, INK)
+        push(mut v, "push")
+        let heard = !a.is_quiet()
+        icon_button(mut v, "mic", if heard { "mic.fill" } else { "mic.slash" }, "Microphone, ${on_off(heard)}", 32.0, 13.0, if heard { INK } else { DIM }, .Bare, .MicOnOff)
+        icon_button(mut v, "camera", if a.settings.camera_on { "video.fill" } else { "video.slash" }, "Camera, ${on_off(a.settings.camera_on)}", 32.0, 13.0, if a.settings.camera_on { INK } else { DIM }, .Bare, .CameraOnOff)
+        icon_button(mut v, "private", if a.hidden { "eye.slash.fill" } else { "eye.slash" }, "Privacy mode, ${on_off(a.hidden)}", 32.0, 13.0, if a.hidden { ORANGE } else { DIM }, .Bare, .Private)
+        icon_button(mut v, "stop", "stop.fill", "Stop streaming", 32.0, 12.0, RED, .Bare, .Stop)
+    }
+}

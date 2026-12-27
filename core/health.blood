@@ -1,0 +1,40 @@
+/// How well a broadcast is going, judged only from what was really sent.
+namespace cast
+
+@derive(Copy, Eq, Show)
+pub enum Health { Good, Fair, Poor }
+
+pub fn Health.label(h: Health) -> str { match h { .Good => "Good", .Fair => "Fair", .Poor => "Poor" } }
+
+/// Totals read from the media engine at one moment.
+@derive(Copy, Eq, Show)
+pub struct Sample { at: f64, sent: u64, dropped: u64, waiting: u64 }
+
+/// Keeps the last few seconds and turns them into a verdict.
+@derive(Eq, Show)
+pub struct Monitor { samples: Vec<Sample> = [] }
+
+/// Seconds a bad moment stays in the verdict.
+const WINDOW: f64 = 10.0
+
+pub fn Monitor.add(mut m: Monitor, s: Sample) {
+    // Totals start again with each connection.
+    if m.samples.len() > 0 {
+        let last = m.samples[m.samples.len() - 1]
+        if s.sent < last.sent || s.dropped < last.dropped { m.samples = [] }
+    }
+    m.samples.push(s)
+    m.samples = [x for x in m.samples if s.at - x.at <= WINDOW]
+}
+
+/// `kbps` is the bitrate being encoded, which says how many seconds the waiting bytes are.
+pub fn Monitor.health(m: Monitor, kbps: i32) -> Health {
+    if m.samples.is_empty() { return .Good }
+    let first = m.samples[0]
+    let last = m.samples[m.samples.len() - 1]
+    let behind = last.waiting.to_f64() * 8.0 / (std.num.max(kbps, 1i32).to_f64() * 1000.0)
+    let dropped = (last.dropped - first.dropped).to_f64()
+    let all = dropped + (last.sent - first.sent).to_f64()
+    let share = if all > 0.0 { dropped / all } else { 0.0 }
+    if behind > 1.2 || share > 0.1 { .Poor } else if behind > 0.5 || share > 0.01 { .Fair } else { .Good }
+}

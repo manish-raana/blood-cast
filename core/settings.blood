@@ -1,0 +1,65 @@
+/// What BloodCast remembers between launches. It holds no secrets.
+namespace cast
+
+@derive(Eq, Show, std.Json)
+pub struct Settings {
+    destinations: Vec<Destination> = []
+    /// The chosen destination's id.
+    chosen: str = ""
+    quality: Quality = .Hd1080p30
+    /// The display shared last, or 0. Windows and apps are never reopened by themselves.
+    display: u64 = 0
+    /// The camera and microphone used last, and whether they were on.
+    camera: str = ""
+    camera_on: bool = false
+    mic: str = ""
+    mic_on: bool = false
+    computer_sound: bool = false
+    overlay: Overlay = Overlay {}
+    shortcut: Shortcut = Shortcut {}
+    /// Whether privacy mode also silences the microphone.
+    private_mic_off: bool = true
+    /// Whether the small floating controls appear while streaming.
+    floating: bool = false
+    effects: Effects = Effects {}
+    privacy: Privacy = Privacy {}
+    protected: Vec<Protected> = []
+    recording: Recording = Recording {}
+}
+
+pub fn Settings.destination(s: Settings) -> Option<Destination> {
+    for d in s.destinations { if d.id == s.chosen { return .Some(d.clone()) } }
+    .None
+}
+
+/// Adds a destination or replaces the one with its id, and chooses it.
+pub fn Settings.put(mut s: Settings, move d: Destination) {
+    s.chosen = d.id.clone()
+    for i in 0..s.destinations.len() { if s.destinations[i].id == d.id { s.destinations[i] = move d; return } }
+    s.destinations.push(move d)
+}
+
+pub fn Settings.remove(mut s: Settings, id: str) {
+    s.destinations = [d.clone() for d in s.destinations if d.id != id]
+    if s.chosen == id { s.chosen = if s.destinations.len() > 0 { s.destinations[0].id.clone() } else { "" } }
+}
+
+/// An id no destination has.
+pub fn Settings.next_id(s: Settings) -> str {
+    let n: u64 = 1
+    while s.destinations.any({ d => d.id == "destination-$n" }) { n += 1 }
+    "destination-$n"
+}
+
+/// Reads saved settings. Anything unreadable gives the defaults, and a choice that no longer exists
+/// is put right.
+pub fn read_settings(text: str) -> Settings {
+    let s = try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => Settings {} }
+    if s.destination() is .None { s.chosen = if s.destinations.len() > 0 { s.destinations[0].id.clone() } else { "" } }
+    if !s.shortcut.is_allowed() { s.shortcut = Shortcut {} }
+    s.effects.tidy()
+    s.privacy.tidy()
+    s
+}
+
+pub fn Settings.is_protected(s: Settings, id: str) -> bool { s.protected.any({ p => p.id == id }) }

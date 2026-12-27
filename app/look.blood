@@ -1,0 +1,71 @@
+/// Turns what the person chose into what the engine is told: `motion.Config` says where things go and
+/// how they move, `Style` how they look.
+namespace bloodcast
+
+pub fn aspect_of(e: cast.Effects) -> f32 { if e.layout == .Vertical { cast.TALL } else { cast.WIDE } }
+
+pub fn motion_of(s: cast.Settings, locked: bool) -> motion.Config {
+    let e = s.effects
+    let aspect = aspect_of(e)
+    let o = s.overlay.area(aspect)
+    let bare = e.background == .None
+    motion.Config {
+        aspect: aspect.to_f64()
+        zoom: e.scale.to_f64()
+        zoom_in: e.zoom_in.to_f64()
+        zoom_out: e.zoom_out.to_f64()
+        hold: e.hold.to_f64()
+        dead_zone: e.dead_zone.to_f64()
+        cursor_lag: if e.cursor == .Native { 0.0 } else { 0.16 }
+        cursor_idle: if e.cursor_hides { 3.0 } else { 0.0 }
+        padding: if bare { 0.0 } else { e.padding.to_f64() }
+        radius: e.radius.to_f64()
+        shadow: if e.shadow { 0.45 } else { 0.0 }
+        cam_x: o.x.to_f64()
+        cam_y: o.y.to_f64()
+        cam_w: o.w.to_f64()
+        cam_h: o.h.to_f64()
+        cam_radius: (s.overlay.radius() * o.h).to_f64()
+        zoom_mode: if !e.zoom { motion.OFF } else { match e.mode { .Click => motion.CLICK, .Follow => motion.FOLLOW, .Developer => motion.DEVELOPER } }
+        layout: match e.layout { .Full => motion.FULL, .Floating => motion.FLOATING, .Facecam => motion.FACECAM, .Side => motion.SIDE, .Presenter => motion.PRESENTER, .Vertical => motion.VERTICAL }
+        cam_on: flag(s.camera_on)
+        cam_smart: flag(e.cam_smart)
+        locked: flag(locked)
+        keys_at: match e.keys_at { .Bottom => 0i32, .Left => 1i32, .Top => 2i32 }
+    }
+}
+
+pub fn style_of(s: cast.Settings, access: Access) -> Style {
+    let e = s.effects
+    let (a, b) = e.background.colors()
+    // A layout with space around the screen never leaves it plain black by accident.
+    let bare = e.background == .None && e.layout != .Full
+    let (c, d) = cast.Background.Graphite.colors()
+    Style {
+        background: if bare { 2i32 } else { match e.background { .None => 0i32, .Graphite | .Ember | .Ocean => 2i32, .Blur => 3i32, .Desktop | .Picture => 4i32 } }
+        color_a: if bare { c } else { a }
+        color_b: if bare { d } else { b }
+        border: if e.border { 0.16 } else { 0.0 }
+        cursor: flag(e.cursor != .Native || e.cursor_hides)
+        cursor_size: e.cursor_size * (if e.cursor == .Presentation { 1.8f32 } else { 1.0f32 })
+        cursor_color: e.cursor_color
+        ripple: flag(e.ripple)
+        highlight: flag(e.cursor == .Presentation)
+        spotlight: flag(e.cursor == .Spotlight)
+        cam_mirror: flag(s.overlay.mirror)
+        cam_border: if e.cam_border { 0.22 } else { 0.0 }
+        cam_shadow: if e.cam_shadow { 0.4 } else { 0.0 }
+        keys: flag(e.keys && access.keys == 1i32)
+        keys_size: e.keys_size
+    }
+}
+
+/// The picture's size: a tall layout turns it on its side.
+pub fn size_of(p: cast.Plan, e: cast.Effects) -> (i32, i32) { if e.layout == .Vertical { (p.height, p.width) } else { (p.width, p.height) } }
+
+/// The bundle ids of the protected apps, one on each line.
+pub fn protected_ids(s: cast.Settings) -> Vec<u8> {
+    let ids = ""
+    for p in s.protected { ids = "$ids${p.id}\n" }
+    std.bytes.of_str(ids)
+}
