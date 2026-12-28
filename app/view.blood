@@ -100,6 +100,7 @@ priv fn status(a: App, mut v: ui.View<Msg>) {
     v.row("status", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: ui.Insets { right: 4.0 } }) { mut v =>
         if a.hidden { symbol(mut v, "hidden", "eye.slash.fill", 11.0, ORANGE); say(mut v, "paused", "Paused", 12.0, MEDIUM, ORANGE); space(mut v, "gap", 4.0, 1.0) }
         if a.locked { symbol(mut v, "locked", "lock.fill", 10.0, DIM); say(mut v, "held", "View held", 12.0, MEDIUM, DIM); space(mut v, "gap2", 4.0, 1.0) }
+        if a.facing { symbol(mut v, "facing", "person.fill", 10.0, DIM); say(mut v, "only", "Camera only", 12.0, MEDIUM, DIM); space(mut v, "gap3", 4.0, 1.0) }
         let lead = s.lead() ?? cast.Place {}
         match lead.stream.phase {
             .Idle => {}
@@ -125,10 +126,10 @@ priv fn preview(a: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(rgb(0x1C1C1Eu32)), border_w: 1.0, border: .Some(line()), radius: 12.0, clip_children: true, ..ui.Style.plain() })
     v.stack("preview", ui.Box { style: st, ..ui.Box.fixed(size.w, size.h) }) { mut v =>
         if a.seen { if ui.ExternalSlot.new(PREVIEW_SLOT) is .Some(s) { v.image("picture", ui.Size { w: size.w - 2.0, h: size.h - 2.0 }, ui.ImageId.external(s)) } }
-        if !a.has_source() { empty(a, mut v) } else if !a.seen && a.media.capture <= STARTING {
+        if !a.has_source() && !a.only_camera() { empty(a, mut v) } else if !a.seen && a.media.capture <= STARTING {
             v.row("wait", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => ui.kit.spinner(mut v, "spin", 18.0, rgb(DIM)) }
         } else if !a.seen { lost(mut v) }
-        if a.seen && a.settings.camera_on && a.media.camera == ON && !a.hidden && !a.settings.effects.layout.places_camera() { webcam(a, size, mut v) }
+        if a.seen && a.settings.camera_on && a.media.camera == ON && !a.hidden && !a.facing && !a.settings.effects.layout.places_camera() { webcam(a, size, mut v) }
     }
 }
 
@@ -195,7 +196,7 @@ priv fn controls(a: App, mut v: ui.View<Msg>) {
         let title = if a.has_source() { a.source.title.clone() } else { "Choose a screen" }
         let name = if a.source.kind == WINDOW { "macwindow" } else if a.source.kind == APP { "app.dashed" } else { "display" }
         select(mut v, "source", "Screen to share: $title", name, title, SOURCE_W, BAR, a.panel == .Sources, true, .Open { panel: .Sources })
-        device_button(mut v, "camera", if a.settings.camera_on { "video.fill" } else { "video.slash" }, "Camera, ${on_off(a.settings.camera_on)}", "Choose a camera", CAMERA_W, a.settings.camera_on, 0.0, false, a.panel == .Camera, .CameraOnOff, .Open { panel: .Camera })
+        device_button(mut v, "camera", if a.settings.camera_on { "video.fill" } else { "video.slash" }, "Camera, ${on_off(a.settings.camera_on)}", "Choose a camera", CAMERA_W, a.settings.camera_on, 0.0, false, a.panel == .Camera || a.panel == .CameraFace || a.panel == .CameraMore, .CameraOnOff, .Open { panel: .Camera })
         let heard = !a.is_quiet()
         device_button(mut v, "mic", if heard { "mic.fill" } else { "mic.slash" }, "Microphone, ${on_off(heard)}", "Choose a microphone", MIC_W, heard, if heard { a.media.mic_level } else { 0.0 }, true, a.panel == .Mic, .MicOnOff, .Open { panel: .Mic })
         let sound = a.settings.computer_sound
@@ -280,7 +281,7 @@ priv fn foot(a: App, mut v: ui.View<Msg>) {
         record_button(a, mut v)
         push(mut v, "push")
         match a.stream.phase() {
-            .Idle | .Failed { .. } => button(mut v, "start", "Start Streaming", .Fixed { pt: GO_W }, FOOT, .Main, a.can_start() || !a.has_source(), .Start)
+            .Idle | .Failed { .. } => button(mut v, "start", "Start Streaming", .Fixed { pt: GO_W }, FOOT, .Main, a.can_start() || (!a.has_source() && !a.facing), .Start)
             .Connecting { .. } => button(mut v, "cancel", "Cancel", .Fixed { pt: GO_W }, FOOT, .Quiet, true, .Stop)
             _ => stop_button(mut v, "stop", "Stop", GO_W, FOOT)
         }
@@ -350,7 +351,7 @@ priv fn number(mut v: ui.View<Msg>, key: str, value: str, label: str, color: u32
 
 /// The small floating controls shown while streaming, if the person wants them. The window is left
 /// out of every screen capture.
-pub const FLOAT_W: f32 = 236.0
+pub const FLOAT_W: f32 = 272.0
 pub const FLOAT_H: f32 = 44.0
 pub fn draw_floating(a: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(rgb(SURFACE)), border_w: 1.0, border: .Some(glow(0.12)), radius: 12.0, ..ui.Style.plain() })
@@ -362,6 +363,7 @@ pub fn draw_floating(a: App, mut v: ui.View<Msg>) {
         let heard = !a.is_quiet()
         icon_button(mut v, "mic", if heard { "mic.fill" } else { "mic.slash" }, "Microphone, ${on_off(heard)}", 32.0, 13.0, if heard { INK } else { DIM }, .Bare, .MicOnOff)
         icon_button(mut v, "camera", if a.settings.camera_on { "video.fill" } else { "video.slash" }, "Camera, ${on_off(a.settings.camera_on)}", 32.0, 13.0, if a.settings.camera_on { INK } else { DIM }, .Bare, .CameraOnOff)
+        icon_button(mut v, "face", if a.facing { "person.crop.rectangle.fill" } else { "person.crop.rectangle" }, "Only my camera, ${on_off(a.facing)}", 32.0, 13.0, if a.facing { INK } else { DIM }, .Bare, .Face)
         icon_button(mut v, "private", if a.hidden { "eye.slash.fill" } else { "eye.slash" }, "Privacy mode, ${on_off(a.hidden)}", 32.0, 13.0, if a.hidden { ORANGE } else { DIM }, .Bare, .Private)
         icon_button(mut v, "stop", "stop.fill", "Stop streaming", 32.0, 12.0, RED, .Bare, .Stop)
     }

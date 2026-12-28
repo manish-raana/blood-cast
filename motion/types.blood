@@ -61,6 +61,9 @@ pub struct Config {
     locked: i32 = 0i32
     /// Where shortcuts appear: 0 bottom middle, 1 bottom left, 2 top middle.
     keys_at: i32 = 0i32
+    /// The webcam fills the picture, in front of the screen.
+    cam_full: i32 = 0i32
+    unused: i32 = 0i32
 }
 
 /// What happened since the last frame. Key presses are only counted, never named.
@@ -111,6 +114,8 @@ pub struct Frame {
     shadow: f64 = 0.0
     cam_radius: f64 = 0.0
     cam_alpha: f64 = 0.0
+    /// 1 while the webcam is in front of everything because it fills the picture.
+    cam_front: f64 = 0.0
     zoom: f64 = 1.0
     /// In source coordinates.
     cursor_x: f64 = 0.0

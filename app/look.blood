@@ -4,7 +4,8 @@ namespace bloodcast
 
 pub fn aspect_of(e: cast.Effects) -> f32 { if e.layout == .Vertical { cast.TALL } else { cast.WIDE } }
 
-pub fn motion_of(s: cast.Settings, locked: bool) -> motion.Config {
+/// `facing`: the webcam fills the picture.
+pub fn motion_of(s: cast.Settings, locked: bool, facing: bool) -> motion.Config {
     let e = s.effects
     let aspect = aspect_of(e)
     let o = s.overlay.area(aspect)
@@ -31,6 +32,7 @@ pub fn motion_of(s: cast.Settings, locked: bool) -> motion.Config {
         cam_on: flag(s.camera_on)
         cam_smart: flag(e.cam_smart)
         locked: flag(locked)
+        cam_full: flag(facing)
         keys_at: match e.keys_at { .Bottom => 0i32, .Left => 1i32, .Top => 2i32 }
     }
 }
@@ -41,6 +43,8 @@ pub fn style_of(s: cast.Settings, access: Access) -> Style {
     // A layout with space around the screen never leaves it plain black by accident.
     let bare = e.background == .None && e.layout != .Full
     let (c, d) = cast.Background.Graphite.colors()
+    let (room_a, room_b) = e.room.colors()
+    let (ring_a, ring_b) = e.ring.colors()
     Style {
         background: if bare { 2i32 } else { match e.background { .None => 0i32, .Graphite | .Ember | .Ocean => 2i32, .Blur => 3i32, .Desktop | .Picture => 4i32 } }
         color_a: if bare { c } else { a }
@@ -53,8 +57,19 @@ pub fn style_of(s: cast.Settings, access: Access) -> Style {
         highlight: flag(e.cursor == .Presentation)
         spotlight: flag(e.cursor == .Spotlight)
         cam_mirror: flag(s.overlay.mirror)
-        cam_border: if e.cam_border { 0.22 } else { 0.0 }
+        // The thin line would only blur the inside of a coloured frame.
+        cam_border: if e.cam_border && e.ring == .None { 0.22 } else { 0.0 }
         cam_shadow: if e.cam_shadow { 0.4 } else { 0.0 }
+        cam_back: match e.room { .Real => 0i32, .Soft => 1i32, .Blur => 2i32, .Picture => if e.room_picture.is_empty() { 3i32 } else { 4i32 }, _ => 3i32 }
+        cam_a: room_a
+        cam_b: room_b
+        cam_frame: if e.ring == .None { 0.0 } else { 0.011 }
+        frame_a: ring_a
+        frame_b: ring_b
+        cam_skin: e.skin.amount()
+        cam_glow: e.glow.amount()
+        cam_eyes: if e.eyes { 1.0 } else { 0.0 }
+        cam_look: match e.look { .None => 0i32, .Warm => 1i32, .Rosy => 2i32, .Fresh => 3i32, .Film => 4i32, .Mono => 5i32 }
         keys: flag(e.keys && access.keys == 1i32)
         keys_size: e.keys_size
     }

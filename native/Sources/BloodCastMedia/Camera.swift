@@ -44,7 +44,8 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
         guard let input = try? AVCaptureDeviceInput(device: d), s.canAddInput(input) else { onState?(4); return }
         s.beginConfiguration()
         s.addInput(input)
-        if s.canSetSessionPreset(.hd1280x720) { s.sessionPreset = .hd1280x720 }
+        // It may fill the whole picture.
+        if let p = [AVCaptureSession.Preset.hd1920x1080, .hd1280x720].first(where: s.canSetSessionPreset) { s.sessionPreset = p }
         let out = AVCaptureVideoDataOutput()
         out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelBufferMetalCompatibilityKey as String: true]
         out.alwaysDiscardsLateVideoFrames = true
@@ -88,20 +89,47 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
 }
 
 /// A made-up camera for automated tests: left half red, right half blue. It is only offered when
-/// BLOODCAST_TEST_CAMERA is set, and with the value "dark" it never sends a picture, so tests of the webcam overlay need no real camera and no permission.
+/// BLOODCAST_TEST_CAMERA is set, so tests of the webcam need no real camera and no permission. With
+/// the value "dark" it never sends a picture, and with "person" a green figure sits in front of stripes.
 enum TestCamera {
     static let id = "bloodcast-test-camera"
-    static let isOn = ProcessInfo.processInfo.environment["BLOODCAST_TEST_CAMERA"] != nil
+    /// With the path of a picture, it shows that. `scripts/face.swift` draws one with a face.
+    private static let kind = ProcessInfo.processInfo.environment["BLOODCAST_TEST_CAMERA"]
+    static let isOn = kind != nil
+
+    private static func figure(_ c: CGContext) {
+        c.fillEllipse(in: CGRect(x: 540, y: 280, width: 200, height: 270))
+        c.fillEllipse(in: CGRect(x: 380, y: -260, width: 520, height: 520))
+    }
+    /// Vision only finds real people, so the figure brings its own outline.
+    nonisolated(unsafe) static let outline: CVPixelBuffer? = kind != "person" ? nil : {
+        var made: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 1280, 720, kCVPixelFormatType_OneComponent8, [kCVPixelBufferIOSurfacePropertiesKey: [:], kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &made)
+        guard let b = made else { return nil }
+        CVPixelBufferLockBaseAddress(b, [])
+        defer { CVPixelBufferUnlockBaseAddress(b, []) }
+        guard let c = CGContext(data: CVPixelBufferGetBaseAddress(b), width: 1280, height: 720, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(b), space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        c.setFillColor(gray: 0, alpha: 1); c.fill(CGRect(x: 0, y: 0, width: 1280, height: 720))
+        c.setFillColor(gray: 1, alpha: 1); figure(c)
+        return b
+    }()
 
     static func run(on queue: DispatchQueue, _ frame: @escaping (CVPixelBuffer) -> Void) -> DispatchSourceTimer {
         let picture = drawn(1280, 720) { c in
-            c.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: 640, height: 720))
-            c.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1)); c.fill(CGRect(x: 640, y: 0, width: 640, height: 720))
+            if let kind, kind.contains("/"), let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: kind) as CFURL, nil), let i = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+                c.draw(i, in: CGRect(x: 0, y: 0, width: 1280, height: 720))
+                return
+            }
+            let step = kind == "person" ? 40 : 640
+            for i in 0..<(1280 / step) {
+                c.setFillColor(i % 2 == 0 ? CGColor(red: 1, green: 0, blue: 0, alpha: 1) : CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+                c.fill(CGRect(x: i * step, y: 0, width: step, height: 720))
+            }
+            if kind == "person" { c.setFillColor(CGColor(red: 0, green: 1, blue: 0, alpha: 1)); figure(c) }
         }
         let t = DispatchSource.makeTimerSource(queue: queue)
         t.schedule(deadline: .now(), repeating: 1.0 / 30)
-        let dark = ProcessInfo.processInfo.environment["BLOODCAST_TEST_CAMERA"] == "dark"
-        t.setEventHandler { if !dark, let picture { frame(picture) } }
+        t.setEventHandler { if kind != "dark", let picture { frame(picture) } }
         t.resume()
         return t
     }

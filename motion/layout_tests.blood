@@ -131,3 +131,24 @@ test "a shortcut appears at once and leaves after its time" {
     assert f.keys_alpha < 0.01
     assert play(mut d, c, mut i, 0.5).moving == 0i32
 }
+
+test "a webcam that fills the picture covers the screen and gives it back" {
+    let c = Config { cam_on: 1i32, cam_x: 0.8, cam_y: 0.7, cam_w: 0.15, cam_h: 0.26, cam_radius: 0.1 }
+    let d = Director {}
+    let i = Input { time: 5.0 }
+    let f = direct(mut d, c, i)
+    assert f.cam_front == 0.0
+    for full in [1i32, 0i32] {
+        c.cam_full = full
+        for _ in 0..90 { i.time += 1.0 / 60.0; f = direct(mut d, c, i) }
+        assert std.f64.abs(f.cam.w - (if full == 1i32 { 1.0 } else { 0.15 })) < 0.001 && std.f64.abs(f.cam_front - full.to_f64()) < 0.001
+        assert std.f64.abs(f.frame.w - 1.0) < 0.001
+    }
+    // Every layout keeps its screen in place meanwhile, and without a webcam nothing changes.
+    for layout in 0i32..6i32 {
+        let base = Config { layout, ..c }
+        assert plan(Config { cam_full: 1i32, ..base }, 1.6).frame == plan(base, 1.6).frame
+        let off = Config { cam_on: 0i32, ..base }
+        assert plan(Config { cam_full: 1i32, ..off }, 1.6) == plan(off, 1.6)
+    }
+}

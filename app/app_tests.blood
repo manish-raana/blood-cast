@@ -34,7 +34,7 @@ priv fn live(mut a: App) -> Snapshot {
 fn did(a: App, what: str) -> u64 {
     let n: u64 = 0
     for d in a.todo {
-        let name = match d { .Share => "share", .Connect { .. } => "connect", .Hangup { .. } => "hangup", .Mute => "mute", .Privacy => "privacy", .Camera => "camera", .Mic => "mic", .Ask { .. } => "ask", .Quit => "quit", .Save => "save", .SaveKey { .. } => "savekey", .ForgetKey { .. } => "forgetkey", .Canvas => "canvas", .Motion => "motion", .Style => "style", .Picture => "picture", .Protect => "protect", .Discard => "discard", .Record => "record", .StopRecord => "stoprecord", .Mark => "mark", .PickPicture => "pickpicture", _ => "" }
+        let name = match d { .Share => "share", .Connect { .. } => "connect", .Hangup { .. } => "hangup", .Mute => "mute", .Privacy => "privacy", .Camera => "camera", .Mic => "mic", .Ask { .. } => "ask", .Quit => "quit", .Save => "save", .SaveKey { .. } => "savekey", .ForgetKey { .. } => "forgetkey", .Canvas => "canvas", .Motion => "motion", .Style => "style", .Picture => "picture", .Protect => "protect", .Discard => "discard", .Record => "record", .StopRecord => "stoprecord", .Mark => "mark", .PickPicture => "pickpicture", .PickRoom => "pickroom", .RoomPicture => "roompicture", _ => "" }
         if name == what { n += 1 }
     }
     n
@@ -140,7 +140,7 @@ test "a closed window is never replaced by anything else" {
 test "an app on another desktop says that it shows later, a window there needs no such note" {
     let a = ready()
     let chrome = Source { kind: APP, id: 9, title: "Chrome", bundle: "com.google.Chrome", away: true }
-    step(mut a, .Listed { sources: [chrome.clone(), Source { kind: APP, id: 8, title: "Notes" }, Source { kind: WINDOW, id: 9, title: "Tab", app: "Chrome", away: true }] })
+    step(mut a, .Listed { sources: [chrome, Source { kind: APP, id: 8, title: "Notes" }, Source { kind: WINDOW, id: 9, title: "Tab", app: "Chrome", away: true }] })
     step(mut a, .Pick { source: Choice { kind: APP, id: 9, title: "Chrome" } })
     assert a.note is .Some(n) && !n.bad && n.fix == .Elsewhere && n.text.contains("Chrome")
     // The first picture arrives, and the note stays.
@@ -453,13 +453,13 @@ fn fx(a: App) -> cast.Effects { a.settings.effects.clone() }
 
 test "smart zoom is on from the start, and every effect shows at once" {
     let a = ready()
-    assert a.settings.effects.zoom && motion_of(a.settings, false).zoom_mode == motion.CLICK
+    assert a.settings.effects.zoom && motion_of(a.settings, false, false).zoom_mode == motion.CLICK
     step(mut a, .Effects { to: cast.Effects { mode: .Developer, ..fx(a) } })
     assert did(a, "motion") == 1 && did(a, "style") == 1 && did(a, "save") == 1
-    assert motion_of(a.settings, false).zoom_mode == motion.DEVELOPER
+    assert motion_of(a.settings, false, false).zoom_mode == motion.DEVELOPER
     a.todo = []
     step(mut a, .Effects { to: cast.Effects { zoom: false, ..fx(a) } })
-    assert motion_of(a.settings, false).zoom_mode == motion.OFF
+    assert motion_of(a.settings, false, false).zoom_mode == motion.OFF
 }
 
 test "a slider is saved once, when its menu closes, and also when the window closes" {
@@ -597,7 +597,7 @@ test "quitting while recording asks first, and quality can't change" {
 test "held view stays put" {
     let a = ready()
     step(mut a, .Lock)
-    assert a.locked && did(a, "motion") == 1 && motion_of(a.settings, a.locked).locked == 1i32
+    assert a.locked && did(a, "motion") == 1 && motion_of(a.settings, a.locked, a.facing).locked == 1i32
 }
 
 /// Three destinations: X, YouTube and Twitch.
@@ -702,4 +702,111 @@ test "what goes out is counted over all connections" {
     media(mut a, Snapshot { frames_dropped: 2, ..a.media }, 101.5)
     linked(mut a, [Link { bitrate_kbps: 6000u32, ..UP }, Link { bitrate_kbps: 5900u32, frames_dropped: 7, ..UP }, UP], 102.0)
     assert a.sending() == 11900u32 && a.dropped() == 9
+}
+
+test "the webcam can fill the picture, and turning it off gives the screen back" {
+    let a = ready()
+    step(mut a, .Face)
+    assert a.facing && a.settings.camera_on && did(a, "camera") == 1 && motion_of(a.settings, a.locked, a.facing).cam_full == 1i32
+    step(mut a, .Face)
+    assert !a.facing && a.settings.camera_on
+    step(mut a, .Face)
+    step(mut a, .CameraOnOff)
+    assert !a.facing && !a.settings.camera_on
+    // Without permission nothing pretends to be on.
+    a.access.camera = 2i32
+    step(mut a, .Face)
+    assert !a.facing && a.note is .Some(_)
+}
+
+test "a webcam that goes away while it is all viewers see never uncovers the screen by itself" {
+    let a = ready()
+    step(mut a, .Face)
+    let now = live(mut a)
+    now.camera = ON
+    media(mut a, now, 102.0)
+    now.camera = LOST
+    media(mut a, now, 103.0)
+    assert !a.settings.camera_on && a.facing
+    let n = a.note.clone() ?? Note { text: "" }
+    assert n.text.contains("pause screen") && n.fix == .ShowScreen
+    step(mut a, .Fix)
+    assert !a.facing && did(a, "motion") > 0
+    // Before anything is live there is nothing to protect, so the screen simply shows again.
+    let b = ready()
+    step(mut b, .Face)
+    media(mut b, Snapshot { capture: ON, camera: ON }, 102.0)
+    media(mut b, Snapshot { capture: ON, camera: LOST }, 103.0)
+    assert !b.facing && !b.settings.camera_on
+}
+
+test "someone can go live with only the webcam, and choosing a screen then shows it" {
+    let a = ready()
+    a.source = Choice {}
+    step(mut a, .Start)
+    assert a.panel == .Sources && !a.stream.is_busy()
+    a.panel = .None
+    step(mut a, .Face)
+    assert a.can_start()
+    let _ = live(mut a)
+    assert a.stream.is_live()
+    // Neither of these may leave viewers with nothing.
+    step(mut a, .Face)
+    assert a.facing && a.panel == .Sources
+    step(mut a, .CameraOnOff)
+    assert a.facing && a.settings.camera_on && a.note is .Some(_)
+    step(mut a, .Pick { source: Choice { kind: DISPLAY, id: 7, title: "Display" } })
+    assert !a.facing && did(a, "share") == 1
+}
+
+test "a window that closes behind the webcam doesn't stop anything" {
+    let a = ready()
+    step(mut a, .Face)
+    let now = live(mut a)
+    now.camera = ON
+    now.capture = LOST
+    media(mut a, now, 102.0)
+    let n = a.note.clone() ?? Note { text: "" }
+    assert a.facing && a.has_picture() && n.text.contains("still see your camera")
+}
+
+test "a background picture is only used once it is chosen, and a lost one never shows the room" {
+    let a = ready()
+    step(mut a, .Effects { to: cast.Effects { room: .Picture, ..a.settings.effects.clone() } })
+    assert a.settings.effects.room == .Real && did(a, "pickroom") == 1
+    step(mut a, .RoomFile { path: "/tmp/room.png" })
+    assert a.settings.effects.room == .Picture && did(a, "roompicture") == 1 && style_of(a.settings, a.access).cam_back == 4i32
+    step(mut a, .BadRoom)
+    assert a.settings.effects.room == .Blur && a.settings.effects.room_picture.is_empty() && a.note is .Some(_)
+}
+
+test "every webcam background and frame reaches the engine" {
+    let s = cast.Settings {}
+    let plain = style_of(s, Access {})
+    assert plain.cam_back == 0i32 && plain.cam_frame == 0.0f32 && plain.cam_border > 0.0f32
+    for r in cast.ROOMS { s.effects.room = r; assert (style_of(s, Access {}).cam_back == 0i32) == (r == .Real) }
+    for r in cast.RINGS {
+        s.effects.ring = r
+        let st = style_of(s, Access {})
+        assert (st.cam_frame > 0.0f32) == (r != .None) && (st.cam_border > 0.0f32) == (r == .None)
+    }
+}
+
+test "every face filter reaches the engine, and none is on by itself" {
+    let s = cast.Settings {}
+    let plain = style_of(s, Access {})
+    assert plain.cam_skin == 0.0f32 && plain.cam_glow == 0.0f32 && plain.cam_eyes == 0.0f32 && plain.cam_look == 0i32
+    s.effects.skin = .Light
+    s.effects.glow = .Strong
+    s.effects.eyes = true
+    let st = style_of(s, Access {})
+    assert st.cam_skin > 0.0f32 && st.cam_skin < 1.0f32 && st.cam_glow == 1.0f32 && st.cam_eyes == 1.0f32
+    let last = -1i32
+    for l in cast.LOOKS { s.effects.look = l; let n = style_of(s, Access {}).cam_look; assert n == last + 1i32; last = n }
+}
+
+test "choosing a face filter changes the picture at once" {
+    let a = ready()
+    step(mut a, .Effects { to: cast.Effects { skin: .Strong, ..a.settings.effects.clone() } })
+    assert a.settings.effects.touches() && did(a, "style") == 1
 }

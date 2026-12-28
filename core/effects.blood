@@ -16,6 +16,25 @@ pub const BACKGROUNDS: [Background; 7] = [.None, .Graphite, .Ember, .Ocean, .Blu
 pub enum Layout { Full, Floating, Facecam, Side, Presenter, Vertical }
 pub const LAYOUTS: [Layout; 6] = [.Full, .Floating, .Facecam, .Side, .Presenter, .Vertical]
 
+/// What is behind the person in the webcam picture.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Room { Real, Soft, Blur, Graphite, Ember, Ocean, Picture }
+pub const ROOMS: [Room; 7] = [.Real, .Soft, .Blur, .Graphite, .Ember, .Ocean, .Picture]
+
+/// The coloured frame around the webcam picture.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Ring { None, White, Red, Ember, Ocean, Meadow }
+pub const RINGS: [Ring; 6] = [.None, .White, .Red, .Ember, .Ocean, .Meadow]
+
+/// How much of a touch-up the face in the webcam picture gets.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Touch { Off, Light, Strong }
+
+/// The webcam picture's colours.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Look { None, Warm, Rosy, Fresh, Film, Mono }
+pub const LOOKS: [Look; 6] = [.None, .Warm, .Rosy, .Fresh, .Film, .Mono]
+
 @derive(Copy, Eq, Show, std.Json)
 pub enum KeysAt { Bottom, Left, Top }
 
@@ -53,12 +72,41 @@ pub struct Effects {
     cam_border: bool = true
     /// The webcam moves to another corner when the pointer works underneath it.
     cam_smart: bool = false
+    room: Room = .Real
+    /// The picture's file, for `Room.Picture`.
+    room_picture: str = ""
+    ring: Ring = .None
+
+    /// Smoother skin, more light on the face, and clearer eyes.
+    skin: Touch = .Off
+    glow: Touch = .Off
+    eyes: bool = false
+    look: Look = .None
 }
+
+/// Whether anything is done to a face, which has to be found for that.
+pub fn Effects.touches(e: Effects) -> bool { e.skin != .Off || e.glow != .Off || e.eyes }
+pub fn Touch.amount(t: Touch) -> f32 { match t { .Off => 0.0, .Light => 0.55, .Strong => 1.0 } }
+pub fn Look.label(l: Look) -> str { match l { .None => "Real colors", .Warm => "Warm", .Rosy => "Rosy", .Fresh => "Fresh", .Film => "Film", .Mono => "Black and white" } }
+/// A colour that stands for it in the menu.
+pub fn Look.color(l: Look) -> u32 { match l { .None => 0x2C2C2Eu32, .Warm => 0xE8A860u32, .Rosy => 0xE58A9Bu32, .Fresh => 0x7CC4E8u32, .Film => 0x6B8278u32, .Mono => 0x9A9A9Eu32 } }
 
 pub fn Cursor.label(c: Cursor) -> str { match c { .Native => "Native", .Smooth => "Smooth", .Presentation => "Large", .Spotlight => "Spotlight" } }
 pub fn ZoomMode.label(m: ZoomMode) -> str { match m { .Click => "Clicks", .Follow => "Cursor", .Developer => "Code" } }
 pub fn Layout.label(l: Layout) -> str { match l { .Full => "Full screen", .Floating => "Floating window", .Facecam => "Screen and facecam", .Side => "Side by side", .Presenter => "Presenter", .Vertical => "Vertical" } }
 pub fn Background.label(b: Background) -> str { match b { .None => "No background", .Graphite => "Graphite", .Ember => "Ember", .Ocean => "Ocean", .Blur => "Blurred screen", .Desktop => "Desktop picture", .Picture => "Your own picture" } }
+pub fn Room.label(r: Room) -> str { match r { .Real => "Your real background", .Soft => "Light blur", .Blur => "Strong blur", .Graphite => "Graphite", .Ember => "Ember", .Ocean => "Ocean", .Picture => "Your own picture" } }
+pub fn Room.colors(r: Room) -> (u32, u32) { match r { .Ember => Background.Ember.colors(), .Ocean => Background.Ocean.colors(), _ => Background.Graphite.colors() } }
+pub fn Ring.label(r: Ring) -> str { match r { .None => "No frame", .White => "White", .Red => "Red", .Ember => "Ember", .Ocean => "Ocean", .Meadow => "Meadow" } }
+pub fn Ring.colors(r: Ring) -> (u32, u32) {
+    match r {
+        .Red => (0xFF3B30u32, 0xFF3B30u32)
+        .Ember => (0xFFB057u32, 0xE0394Bu32)
+        .Ocean => (0x6FD6FFu32, 0x2E62E6u32)
+        .Meadow => (0xC9EF6Bu32, 0x1FA36Au32)
+        _ => (0xFFFFFFu32, 0xFFFFFFu32)
+    }
+}
 /// The two colours of a gradient, from the top left to the bottom right.
 pub fn Background.colors(b: Background) -> (u32, u32) {
     match b {

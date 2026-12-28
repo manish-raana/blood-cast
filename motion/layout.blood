@@ -18,6 +18,8 @@ priv fn inset(b: Box, by: f64, canvas: f64) -> Box { Box { x: b.x + by / canvas,
 
 pub fn plan(c: Config, source_aspect: f64) -> Plan {
     let all = Box { w: 1.0, h: 1.0 }
+    // The screen keeps its place behind the webcam, for when it comes back.
+    if c.cam_full != 0i32 && c.cam_on != 0i32 { return Plan { cam: all, cam_radius: 0.0, ..plan(Config { cam_full: 0i32, ..c }, source_aspect) } }
     let put = Box { x: c.cam_x, y: c.cam_y, w: c.cam_w, h: c.cam_h }
     // Layouts with a place for the webcam fall back to a floating screen without one.
     let layout = if c.cam_on == 0i32 && (c.layout == FACECAM || c.layout == SIDE || c.layout == PRESENTER) { FLOATING } else { c.layout }
@@ -122,9 +124,11 @@ priv fn arrange(mut d: Director, c: Config, i: Input, dt: f64, first: bool) {
     let grabbed = d.corner == 0i32 && std.f64.abs(d.cam[2].at - cam.w) < 0.0001 && std.f64.abs(d.cam[3].at - cam.h) < 0.0001 && d.dodge_at < 0.0
     if first || grabbed || d.cam_alpha.at < 0.02 { for k in 0..4 { d.cam[k] = rest([cam.x, cam.y, cam.w, cam.h][k]) } } else { follow(mut d.cam, cam, false, dt) }
     let show = if c.cam_on != 0i32 { 1.0 } else { 0.0 }
-    if first { d.radius = rest(p.radius); d.shadow = rest(p.shadow); d.cam_radius = rest(p.cam_radius); d.cam_alpha = rest(show); return }
+    let front = if c.cam_on != 0i32 && c.cam_full != 0i32 { 1.0 } else { 0.0 }
+    if first { d.radius = rest(p.radius); d.shadow = rest(p.shadow); d.cam_radius = rest(p.cam_radius); d.cam_alpha = rest(show); d.cam_front = rest(front); return }
     chase(mut d.radius, p.radius, SHIFT, dt)
     chase(mut d.shadow, p.shadow, SHIFT, dt)
     chase(mut d.cam_radius, p.cam_radius, SHIFT, dt)
     chase(mut d.cam_alpha, show, 0.2, dt)
+    chase(mut d.cam_front, front, 0.3, dt)
 }

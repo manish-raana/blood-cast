@@ -15,7 +15,16 @@ priv fn panels(a: App, mut v: ui.View<Msg>) {
         .Sources => sheet(mut v, 580.0, 388.0) { mut v => sources(a, mut v) }
         .Edit => sheet(mut v, 400.0, 0.0) { mut v => edit(a, mut v) }
         .Quit => sheet(mut v, 330.0, 0.0) { mut v => quit(a, mut v) }
-        .Camera => pop(mut v, camera_x(), up, 260.0) { mut v => camera_menu(a, mut v) }
+        .Camera => {
+            // With several cameras it can be taller than a small window, and then it scrolls.
+            let lines: f32 = 0.0
+            for d in a.devices { if d.video { lines += 1.0 } }
+            let room = a.win_h - up - 10.0
+            if 284.0 + lines * 33.0 <= room { pop(mut v, camera_x(), up, EFFECTS_W) { mut v => camera_menu(a, mut v) } }
+            else { v.col("place", ui.Box { justify: .End, pad: ui.Insets { left: camera_x(), bottom: up }, ..ui.Box.fill() }) { mut v => card(mut v, EFFECTS_W, room) { mut v => v.scroll("all", ui.Box { gap: 1.0, ..ui.Box.fill() }) { mut v => camera_menu(a, mut v) } } } }
+        }
+        .CameraFace => pop(mut v, camera_x(), up, EFFECTS_W) { mut v => camera_face(a, mut v) }
+        .CameraMore => pop(mut v, camera_x(), up, EFFECTS_W) { mut v => camera_more(a, mut v) }
         .Mic => pop(mut v, mic_x(), up, 260.0) { mut v => mic_menu(a, mut v) }
         .Destinations => pop(mut v, SIDE, BELOW + FOOT + 6.0, 260.0) { mut v => destinations(a, mut v) }
         .Quality => pop(mut v, SIDE + DESTINATION_W + 8.0, BELOW + FOOT + 6.0, 230.0) { mut v => qualities(a, mut v) }
@@ -69,27 +78,71 @@ priv fn rule(mut v: ui.View<Msg>, key: str) {
 }
 
 priv fn camera_menu(a: App, mut v: ui.View<Msg>) {
-    let w = 248.0
     let any = false
     for i in 0..a.devices.len() {
         let d = a.devices[i]
         if !d.video { continue }
         any = true
-        choice(mut v, "d$i", d.name, "", w, a.settings.camera_on && d.id == a.settings.camera, .PickCamera { id: d.id.clone() })
+        choice(mut v, "d$i", d.name, "", LINE_W, a.settings.camera_on && d.id == a.settings.camera, .PickCamera { id: d.id.clone() })
     }
     if !any { heading(mut v, "none", "No camera is connected") }
     rule(mut v, "rule")
     let o = a.settings.overlay
-    v.col("looks", ui.Box { gap: 8.0, pad: ui.Insets { left: 6.0, top: 4.0, right: 6.0, bottom: 4.0 } }) { mut v =>
-        segments(mut v, "shape", ["Circle", "Rounded"], if o.shape == .Circle { 0 } else { 1 }, 236.0, { i => .Shape { shape: if i == 0 { .Circle } else { .Rounded } } })
-        segments(mut v, "size", ["Small", "Medium", "Large"], match o.scale { .Small => 0, .Medium => 1, .Large => 2 }, 236.0, { i => .Size { scale: if i == 0 { .Small } else if i == 1 { .Medium } else { .Large } } })
-    }
-    switch_row(mut v, "mirror", "Mirror", w, o.mirror, .Mirror)
     let e = a.settings.effects
-    switch_row(mut v, "border", "Border", w, e.cam_border, .Effects { to: cast.Effects { cam_border: !e.cam_border, ..e.clone() } })
-    switch_row(mut v, "shadow", "Shadow", w, e.cam_shadow, .Effects { to: cast.Effects { cam_shadow: !e.cam_shadow, ..e.clone() } })
-    switch_row(mut v, "smart", "Move out of my way", w, e.cam_smart, .Effects { to: cast.Effects { cam_smart: !e.cam_smart, ..e.clone() } })
-    onward(mut v, "effects", "Blur background…", "macOS", w, .CameraEffects)
+    switch_row(mut v, "face", "Only my camera  ${FACE.label()}", LINE_W, a.facing, .Face)
+    onward(mut v, "filters", "Face filters…", if e.touches() || e.look != .None { "On" } else { "Off" }, LINE_W, .Open { panel: .CameraFace })
+    named(mut v, "room", "Background") { mut v =>
+        for r in cast.ROOMS {
+            let (c, _) = r.colors()
+            let plain = r == .Graphite || r == .Ember || r == .Ocean
+            colored(mut v, "Webcam background: ${r.label()}", if plain { c } else { RAISED }, match r { .Real => "slash.circle", .Soft => "drop", .Blur => "drop.fill", .Picture => "photo", _ => "" }, r == e.room, .Effects { to: cast.Effects { room: r, ..e.clone() } })
+        }
+    }
+    named(mut v, "ring", "Frame") { mut v =>
+        for r in cast.RINGS {
+            let (c, _) = r.colors()
+            colored(mut v, "Frame: ${r.label()}", if r == .None { RAISED } else { c }, if r == .None { "slash.circle" } else { "" }, r == e.ring && !(r == .None && e.cam_border), .Effects { to: cast.Effects { ring: r, cam_border: e.cam_border && r != .None, ..e.clone() } })
+            // The thin line that was there before the colours.
+            if r == .None { colored(mut v, "Frame: Thin line", RAISED, "circle", e.ring == .None && e.cam_border, .Effects { to: cast.Effects { ring: .None, cam_border: true, ..e.clone() } }) }
+        }
+    }
+    named(mut v, "shape", "Shape") { mut v => segments(mut v, "pick", ["Circle", "Rounded"], if o.shape == .Circle { 0 } else { 1 }, 210.0, { i => .Shape { shape: if i == 0 { .Circle } else { .Rounded } } }) }
+    named(mut v, "size", "Size") { mut v => segments(mut v, "pick", ["Small", "Medium", "Large"], match o.scale { .Small => 0, .Medium => 1, .Large => 2 }, 210.0, { i => .Size { scale: if i == 0 { .Small } else if i == 1 { .Medium } else { .Large } } }) }
+    rule(mut v, "rule2")
+    onward(mut v, "more", "More…", "", LINE_W, .Open { panel: .CameraMore })
+}
+
+priv fn camera_face(a: App, mut v: ui.View<Msg>) {
+    let e = a.settings.effects
+    v.row("top", ui.Box { h: .Fixed { pt: 34.0 }, gap: 4.0, align: .Center }) { mut v =>
+        icon_button(mut v, "back", "chevron.left", "Back to Camera", 28.0, 11.0, DIM, .Bare, .Open { panel: .Camera })
+        say(mut v, "title", "Face filters", 13.0, SEMI, INK)
+    }
+    named(mut v, "skin", "Smooth skin") { mut v => amounts(mut v, e.skin, { t => .Effects { to: cast.Effects { skin: t, ..e.clone() } } }) }
+    named(mut v, "glow", "Brighten") { mut v => amounts(mut v, e.glow, { t => .Effects { to: cast.Effects { glow: t, ..e.clone() } } }) }
+    switch_row(mut v, "eyes", "Clearer eyes", LINE_W, e.eyes, .Effects { to: cast.Effects { eyes: !e.eyes, ..e.clone() } })
+    named(mut v, "look", "Colors") { mut v =>
+        for l in cast.LOOKS { colored(mut v, "Camera colors: ${l.label()}", l.color(), if l == .None { "slash.circle" } else { "" }, l == e.look, .Effects { to: cast.Effects { look: l, ..e.clone() } }) }
+    }
+    // Said here, because otherwise a filter that waits for a face looks broken.
+    if !a.settings.camera_on { about(mut v, "You'll see these once your camera is on.") }
+    else if e.touches() && a.media.camera == ON && a.media.faces == 0i32 { about(mut v, "No face found yet. Look towards the camera.") }
+}
+priv fn amounts(mut v: ui.View<Msg>, now: cast.Touch, to: |cast.Touch| -> Msg) {
+    segments(mut v, "pick", ["Off", "Light", "Strong"], match now { .Off => 0, .Light => 1, .Strong => 2 }, 210.0, { i => to(if i == 0 { .Off } else if i == 1 { .Light } else { .Strong }) })
+}
+
+priv fn camera_more(a: App, mut v: ui.View<Msg>) {
+    let e = a.settings.effects
+    v.row("top", ui.Box { h: .Fixed { pt: 34.0 }, gap: 4.0, align: .Center }) { mut v =>
+        icon_button(mut v, "back", "chevron.left", "Back to Camera", 28.0, 11.0, DIM, .Bare, .Open { panel: .Camera })
+        say(mut v, "title", "More for the camera", 13.0, SEMI, INK)
+    }
+    switch_row(mut v, "mirror", "Mirror", LINE_W, a.settings.overlay.mirror, .Mirror)
+    switch_row(mut v, "shadow", "Shadow", LINE_W, e.cam_shadow, .Effects { to: cast.Effects { cam_shadow: !e.cam_shadow, ..e.clone() } })
+    switch_row(mut v, "smart", "Move out of my way", LINE_W, e.cam_smart, .Effects { to: cast.Effects { cam_smart: !e.cam_smart, ..e.clone() } })
+    if e.room == .Picture { onward(mut v, "picture", "Choose background picture…", "", LINE_W, .PickRoom) }
+    onward(mut v, "effects", "Portrait, studio light…", "macOS", LINE_W, .CameraEffects)
 }
 
 priv fn mic_menu(a: App, mut v: ui.View<Msg>) {

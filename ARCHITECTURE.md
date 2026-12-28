@@ -28,6 +28,8 @@ native/  Swift  capture, GPU drawing, encoding, recording, RTMP, menu bar item
 | Pointer, clicks, text cursor position | Swift | `Pointer.swift`: AppKit, Accessibility |
 | Key events for the shortcut overlay | Swift | `Shortcuts.swift`: a listen-only event tap |
 | Webcam and microphone | Swift | `Camera.swift`, `Sound.swift`: AVFoundation, Core Audio |
+| Telling the person from their background | Swift | `Cutout.swift`: Vision, on this Mac |
+| Finding faces for the face filters | Swift | `Face.swift`: Vision, on this Mac |
 | Drawing | Swift, Metal | `Compositor.swift`, `Shaders.swift` |
 | H.264 and AAC encoding | Swift | `VideoEncoder.swift`, `Sound.swift`: VideoToolbox, Audio Toolbox |
 | Recording and its data file | Swift | `Recorder.swift`: AVAssetWriter, without encoding again |
@@ -36,7 +38,7 @@ native/  Swift  capture, GPU drawing, encoding, recording, RTMP, menu bar item
 | RTMP and RTMPS | Swift | `Publisher.swift`: HaishinKit 2.3.3 |
 | Menu bar item, clicks in the title bar | Swift | `Host.swift` |
 
-About 4,100 lines are Blood and 3,000 are Swift, without tests.
+About 4,400 lines are Blood and 3,450 are Swift, without tests.
 
 Why Swift at all: Blood 0.0.23 has no capture, no encoders, no menu bar items and no audited TLS. Keychain access did not
 need it, because Blood has that. [docs/BLOOD.md](docs/BLOOD.md) lists every gap and its workaround.
@@ -85,6 +87,24 @@ vanish, because of privacy mode, a protected app or a lost source, the unfinishe
 
 If the network can't keep up, pictures are skipped before encoding, so the delay doesn't grow. While recording, or with several
 destinations, only the slow connection skips to a later keyframe. The recording and the others keep everything.
+
+## The person in front of the webcam
+
+When the background is blurred or replaced, each webcam picture goes to Vision first and is drawn together with its own outline, never
+with an older one. The outline is quick and coarse for a small webcam picture, finer for a large one, and quick again on a Mac that
+can't keep up. Without an outline the whole webcam picture is blurred, and reduced effects under load never take the blur away.
+
+"Only my camera" keeps the screen's place in the layout, but doesn't draw it. If the webcam goes away or privacy mode hides it, viewers
+get the privacy screen, not the screen that was behind it.
+
+## Face filters
+
+Vision says where up to three faces are, with their eyes, brows and mouth. It doesn't say whose, and nothing is kept. It looks at every
+webcam picture while a face moves and at every third while it is still. The picture doesn't wait for the answer.
+
+What counts as skin is measured on each face's own cheeks and nose, so the same rules fit light and dark skin. A small copy of the
+picture is blurred up to its edges, and only faint differences from it are taken out: marks go, features stay. Light is added in
+proportion. The rest of the picture is left alone, except by the colour looks. Without a face nothing changes.
 
 ## Several destinations
 

@@ -71,6 +71,7 @@ pub struct Director {
     shadow: Value = Value {}
     cam_radius: Value = Value {}
     cam_alpha: Value = Value {}
+    cam_front: Value = Value {}
     /// The corner the webcam moved to by itself, 1 to 4, or 0 where the person put it.
     dodge_at: f64 = -100.0
     covered: f64 = -1.0
@@ -263,7 +264,7 @@ priv fn move_keys(mut d: Director, c: Config, i: Input, dt: f64) {
 priv fn is_moving(d: Director) -> bool {
     if d.gliding != 0i32 || d.waiting != 0i32 { return true }
     for r in d.ripples { if r.age < 1.0 { return true } }
-    for v in [d.focus_x, d.focus_y, d.cursor_x, d.cursor_y, d.cursor_alpha, d.cursor_scale, d.keys_alpha, d.radius, d.shadow, d.cam_radius, d.cam_alpha] { if std.f64.abs(v.speed) > 0.0002 { return true } }
+    for v in [d.focus_x, d.focus_y, d.cursor_x, d.cursor_y, d.cursor_alpha, d.cursor_scale, d.keys_alpha, d.radius, d.shadow, d.cam_radius, d.cam_alpha, d.cam_front] { if std.f64.abs(v.speed) > 0.0002 { return true } }
     for v in d.frame { if std.f64.abs(v.speed) > 0.0002 { return true } }
     for v in d.cam { if std.f64.abs(v.speed) > 0.0002 { return true } }
     false
@@ -290,6 +291,7 @@ pub fn direct(mut d: Director, c: Config, i: Input) -> Frame {
         shadow: d.shadow.at
         cam_radius: d.cam_radius.at
         cam_alpha: d.cam_alpha.at
+        cam_front: d.cam_front.at
         zoom: d.zoom.at
         cursor_x: d.cursor_x.at
         cursor_y: d.cursor_y.at

@@ -13,6 +13,10 @@ final class Compositor {
         /// The source's width in points, which gives the drawn cursor its size.
         var points = 1512.0
         var camera: CVPixelBuffer?
+        /// Where the person is in `camera`. Without it nothing in the picture stays sharp when the style
+        /// asks for another background: better all of it blurred than the room shown by mistake.
+        var person: CVPixelBuffer?
+        var faces: [Face] = []
         var at = motion_Frame()
         var style = BcStyle()
         var cursor: CursorImage?
@@ -27,6 +31,16 @@ final class Compositor {
         var color = SIMD4<Float>(), color2 = SIMD4<Float>()
         var radius: Float = 0, soft: Float = 0, alpha: Float = 1
         var kind: Int32 = 0
+        var masked: Int32 = 0
+        var face: Int32 = 0
+        var spare = SIMD2<Float>()
+    }
+    /// Matches `Touch` in the shader.
+    private struct Touch {
+        var skin: Float = 0, glow: Float = 0, eyes: Float = 0, aspect: Float = 1
+        var look: Int32 = 0, count: Int32 = 0
+        var spare = SIMD2<Int32>()
+        var faces = (Face(), Face(), Face())
     }
 
     private let device = MTLCreateSystemDefaultDevice()
@@ -35,14 +49,17 @@ final class Compositor {
     private var cache: CVMetalTextureCache?
     /// For the texture slots a layer doesn't use.
     private var none: MTLTexture?
-    private var soften: MPSImageGaussianBlur?
+    private var soften: [Float: MPSImageGaussianBlur] = [:]
     private var pool: CVPixelBufferPool?
     private var size = (w: 0, h: 0)
     private var card: (text: String, buffer: CVPixelBuffer)?
     private var wall: (key: String, buffer: CVPixelBuffer)?
-    private var small: (from: MTLTexture, to: MTLTexture)?
-    /// The picture chosen as background.
+    /// Where pictures get small and out of focus: the screen, and the webcam.
+    private var small: [Int: (from: MTLTexture, to: MTLTexture)] = [:]
+    /// The pictures chosen as background, for the screen and for the webcam.
     var picture: (key: String, image: CGImage)?
+    var room: (key: String, image: CGImage)?
+    private var roomWall: (key: String, buffer: CVPixelBuffer)?
 
     /// Compiles the shader and draws one tiny picture with everything in it, so that nothing slow is
     /// left for the first seconds on air.
@@ -145,7 +162,33 @@ final class Compositor {
             let bw = Float(CVPixelBufferGetWidth(screen.buffer)), bh = Float(CVPixelBufferGetHeight(screen.buffer))
             part = SIMD4(Float(screen.content.minX) / bw, Float(screen.content.minY) / bh, Float(screen.content.width) / bw, Float(screen.content.height) / bh)
         }
-        let blurred = s.style.background == 3 ? shot.flatMap { blur($0, part, commands, pipe) } : nil
+        let blurred = s.style.background == 3 ? shot.flatMap { blur(Layer(uv: part, kind: 1), [$0, nil, nil], (192, 108), 9, commands, pipe) } : nil
+        // The webcam's picture as textures, and the layer that turns them into colours.
+        var face: (Layer, [MTLTexture?])?, behind: MTLTexture?, even: MTLTexture?, touch = Touch()
+        if let camera = s.camera, s.at.cam_alpha > 0.004 {
+            let person = s.style.cam_back == 0 ? nil : s.person.flatMap { load($0) }
+            if CVPixelBufferGetPlaneCount(camera) == 2 {
+                let old = CVBufferCopyAttachment(camera, kCVImageBufferYCbCrMatrixKey, nil).map { CFEqual($0, kCVImageBufferYCbCrMatrix_ITU_R_601_4) } ?? false
+                if let y = load(camera, 0), let c = load(camera, 1) { face = (Layer(kind: old ? 3 : 2), [y, c, person]) }
+            } else if let t = load(camera) { face = (Layer(kind: 1), [t, nil, person]) }
+            if let f = face, s.style.cam_back != 0, person == nil || s.style.cam_back <= 2 {
+                var l = f.0
+                l.masked = person == nil ? 0 : 2
+                behind = blur(l, f.1, (320, 180), person != nil && s.style.cam_back == 1 ? 4 : 11, commands, pipe)
+            }
+            touch.look = s.style.cam_look
+            if let f = face, !s.faces.isEmpty, s.style.cam_skin > 0 || s.style.cam_glow > 0 || s.style.cam_eyes > 0 {
+                (touch.skin, touch.glow, touch.eyes) = (s.style.cam_skin, s.style.cam_glow, s.style.cam_eyes)
+                touch.aspect = Float(CVPixelBufferGetWidth(camera)) / Float(CVPixelBufferGetHeight(camera))
+                even = evened(f.0, f.1, s.faces.max { $0.oval.z < $1.oval.z }!, touch.aspect, commands, pipe)
+                if even != nil {
+                    touch.count = Int32(min(s.faces.count, FaceFinder.most))
+                    withUnsafeMutableBytes(of: &touch.faces) { to in s.faces.prefix(FaceFinder.most).withUnsafeBytes { to.copyMemory(from: $0) } }
+                }
+            }
+            if touch.count > 0 || touch.look != 0 { face?.0.face = touch.count > 0 ? 1 : 2 }
+            if s.style.cam_back != 0 { face?.0.masked = 1 }
+        }
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target.1
@@ -156,7 +199,9 @@ final class Compositor {
         e.setRenderPipelineState(pipe)
         var canvas = SIMD2<Float>(W, H)
         e.setVertexBytes(&canvas, length: 8, index: 1)
-        func draw(_ l: Layer, _ a: MTLTexture? = nil, _ b: MTLTexture? = nil) {
+        e.setFragmentBytes(&touch, length: MemoryLayout<Touch>.stride, index: 1)
+        e.setFragmentTexture(even ?? none, index: 3)
+        func draw(_ l: Layer, _ a: MTLTexture? = nil, _ b: MTLTexture? = nil, _ mask: MTLTexture? = nil) {
             var l = l
             if l.clip.z == 0 { l.clip = l.box }
             e.setVertexBytes(&l, length: MemoryLayout<Layer>.stride, index: 0)
@@ -164,6 +209,7 @@ final class Compositor {
             // Every texture slot has to hold something, used or not.
             e.setFragmentTexture(a ?? none, index: 0)
             e.setFragmentTexture(b ?? none, index: 1)
+            e.setFragmentTexture(mask ?? none, index: 2)
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
         func box(_ b: motion_Box) -> SIMD4<Float> { SIMD4(Float(b.x) * W, Float(b.y) * H, Float(b.w) * W, Float(b.h) * H) }
@@ -231,29 +277,39 @@ final class Compositor {
 
         // 3. The webcam. It is never magnified with the screen.
         func drawCamera(_ share: Float, front: Bool) {
-            guard let camera = s.camera, s.at.cam_alpha > 0.004 else { return }
+            guard let camera = s.camera, let face else { return }
             let b = snapped(box(s.at.cam)), r = min(Float(s.at.cam_radius) * H, min(b.z, b.w) / 2)
             let cw = Float(CVPixelBufferGetWidth(camera)), ch = Float(CVPixelBufferGetHeight(camera))
             let k = max(b.z / cw, b.w / ch), tw = b.z / k / cw, th = b.w / k / ch
             var uv = SIMD4((1 - tw) / 2, (1 - th) / 2, tw, th)
             if s.style.cam_mirror != 0 { uv.x += uv.z; uv.z = -uv.z }
             let alpha = Float(s.at.cam_alpha) * (front ? share : 1)
-            shadow(b, r, s.style.cam_shadow * Float(s.at.cam_alpha) * share)
-            var l = Layer(box: b, uv: uv, radius: r, alpha: alpha, kind: 1)
-            if CVPixelBufferGetPlaneCount(camera) == 2 {
-                let old = CVBufferCopyAttachment(camera, kCVImageBufferYCbCrMatrixKey, nil).map { CFEqual($0, kCVImageBufferYCbCrMatrix_ITU_R_601_4) } ?? false
-                l.kind = old ? 3 : 2
-                if let y = load(camera, 0), let c = load(camera, 1) { draw(l, y, c) }
-            } else if let t = load(camera) { draw(l, t) }
+            // The coloured frame is a larger shape behind the picture.
+            let t = b == all ? 0 : s.style.cam_frame * H, outer = SIMD4(b.x - t, b.y - t, b.z + 2 * t, b.w + 2 * t)
+            shadow(outer, r + t, s.style.cam_shadow * Float(s.at.cam_alpha) * share)
+            if t > 0 { draw(Layer(box: outer, color: color(s.style.frame_a), color2: color(s.style.frame_b), radius: r + t, alpha: alpha, kind: 0)) }
+            // Then what is behind the person, and the person, or simply the picture.
+            if let behind { draw(Layer(box: b, uv: uv, radius: r, alpha: alpha, kind: 9, face: touch.look != 0 ? 2 : 0), behind) }
+            else if s.style.cam_back == 4, let p = roomPicture(), let t = load(p) {
+                let k = max(b.z / 1280, b.w / 720), tw = b.z / k / 1280, th = b.w / k / 720
+                draw(Layer(box: b, uv: SIMD4((1 - tw) / 2, (1 - th) / 2, tw, th), radius: r, alpha: alpha, kind: 1), t)
+            } else if s.style.cam_back != 0 { draw(Layer(box: b, color: color(s.style.cam_a), color2: color(s.style.cam_b), radius: r, alpha: alpha, kind: 0)) }
+            if s.style.cam_back == 0 || face.1[2] != nil {
+                var l = face.0
+                l.box = b; l.uv = uv; l.radius = r; l.alpha = alpha
+                draw(l, face.1[0], face.1[1], face.1[2])
+            }
             if s.style.cam_border > 0, b != all { draw(Layer(box: b, color: SIMD4(1, 1, 1, s.style.cam_border), radius: r, soft: max(H / 540, 1), alpha: alpha, kind: 7)) }
         }
 
         // The smaller of the two is in front: in the presenter layout that is the screen. While one
         // layout turns into another the webcam fades through the screen instead of jumping.
         let smaller = min(max(Float(s.at.frame.w * s.at.frame.h - s.at.cam.w * s.at.cam.h + 0.6) / 0.7, 0), 1)
-        let front = screen == nil ? 1 : smaller * smaller * (3 - 2 * smaller)
+        let front = screen == nil ? 1 : max(smaller * smaller * (3 - 2 * smaller), Float(s.at.cam_front))
         if front < 1 { drawCamera(1 - front, front: false) }
-        drawScreen()
+        // Nothing of the screen is drawn under a webcam that covers all of it.
+        let covered = face != nil && front > 0.996 && s.at.cam_alpha > 0.996 && snapped(box(s.at.cam)) == all && s.at.cam_radius < 0.0005
+        if !covered { drawScreen() }
         if front > 0 { drawCamera(front, front: true) }
 
         // 4. The shortcut. It only ever holds combinations that Blood allowed.
@@ -279,51 +335,89 @@ final class Compositor {
     private func color(_ v: UInt32) -> SIMD4<Float> { SIMD4(Float(v >> 16 & 255) / 255, Float(v >> 8 & 255) / 255, Float(v & 255) / 255, 1) }
 
     private func texture(_ b: CVPixelBuffer, _ cache: CVMetalTextureCache, _ plane: Int = 0) -> (CVMetalTexture, MTLTexture)? {
-        let planar = CVPixelBufferGetPlaneCount(b) > 0
+        let planar = CVPixelBufferGetPlaneCount(b) > 0, gray = CVPixelBufferGetPixelFormatType(b) == kCVPixelFormatType_OneComponent8
         let w = planar ? CVPixelBufferGetWidthOfPlane(b, plane) : CVPixelBufferGetWidth(b), h = planar ? CVPixelBufferGetHeightOfPlane(b, plane) : CVPixelBufferGetHeight(b)
         var t: CVMetalTexture?
         let how = [kCVMetalTextureUsage: MTLTextureUsage([.shaderRead, .renderTarget]).rawValue] as CFDictionary
-        guard CVMetalTextureCacheCreateTextureFromImage(nil, cache, b, planar ? nil : how, planar ? (plane == 0 ? .r8Unorm : .rg8Unorm) : .bgra8Unorm, w, h, planar ? plane : 0, &t) == kCVReturnSuccess, let t, let m = CVMetalTextureGetTexture(t) else { return nil }
+        guard CVMetalTextureCacheCreateTextureFromImage(nil, cache, b, planar || gray ? nil : how, planar ? (plane == 0 ? .r8Unorm : .rg8Unorm) : gray ? .r8Unorm : .bgra8Unorm, w, h, planar ? plane : 0, &t) == kCVReturnSuccess, let t, let m = CVMetalTextureGetTexture(t) else { return nil }
         return (t, m)
     }
 
-    /// The screen itself, small and out of focus. At this size the blur costs next to nothing.
-    private func blur(_ from: MTLTexture, _ part: SIMD4<Float>, _ commands: MTLCommandBuffer, _ pipe: MTLRenderPipelineState) -> MTLTexture? {
+    /// A picture, small and out of focus. At this size the blur costs next to nothing.
+    private func blur(_ layer: Layer, _ from: [MTLTexture?], _ size: (Int, Int), _ sigma: Float, _ commands: MTLCommandBuffer, _ pipe: MTLRenderPipelineState) -> MTLTexture? {
+        guard let device, let to = shrunk(layer, from, size, commands, pipe) else { return nil }
+        let lens = soften[sigma] ?? MPSImageGaussianBlur(device: device, sigma: sigma)
+        lens.edgeMode = .clamp
+        soften[sigma] = lens
+        lens.encode(commandBuffer: commands, sourceTexture: to.from, destinationTexture: to.to)
+        return to.to
+    }
+
+    /// The webcam picture without its small marks, for skin. Edges stay where they are.
+    private func evened(_ layer: Layer, _ from: [MTLTexture?], _ face: Face, _ aspect: Float, _ commands: MTLCommandBuffer, _ pipe: MTLRenderPipelineState) -> MTLTexture? {
+        guard let t = shrunk(layer, from, (640, 360), commands, pipe) else { return nil }
+        // It reaches as far as a mark can be wide, which depends on how large the face is.
+        let step = face.oval.z * 0.17 / 6, edge = max(face.light * face.light, 0.01) * 0.036
+        render(Layer(color: SIMD4(step / aspect, 0, edge, 0), kind: 10), [t.from], t.to, commands, pipe)
+        render(Layer(color: SIMD4(0, step, edge, 0), kind: 10), [t.to], t.from, commands, pipe)
+        return t.from
+    }
+
+    /// Draws a layer into a small texture. There is a second one of the same size to go on with.
+    private func shrunk(_ layer: Layer, _ from: [MTLTexture?], _ size: (Int, Int), _ commands: MTLCommandBuffer, _ pipe: MTLRenderPipelineState) -> (from: MTLTexture, to: MTLTexture)? {
         guard let device else { return nil }
-        if small == nil {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 192, height: 108, mipmapped: false)
+        if small[size.0] == nil {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: size.0, height: size.1, mipmapped: false)
             d.usage = [.shaderRead, .shaderWrite, .renderTarget]; d.storageMode = .private
             guard let a = device.makeTexture(descriptor: d), let b = device.makeTexture(descriptor: d) else { return nil }
-            small = (a, b)
+            small[size.0] = (a, b)
         }
-        guard let small else { return nil }
+        guard let to = small[size.0] else { return nil }
+        render(layer, from, to.from, commands, pipe)
+        return to
+    }
+
+    /// Fills a texture with one layer.
+    private func render(_ layer: Layer, _ from: [MTLTexture?], _ to: MTLTexture, _ commands: MTLCommandBuffer, _ pipe: MTLRenderPipelineState) {
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = small.from; pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
-        guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return nil }
-        var size = SIMD2<Float>(192, 108), l = Layer(box: SIMD4(0, 0, 192, 108), uv: part, clip: SIMD4(-9, -9, 210, 126), kind: 1)
+        pass.colorAttachments[0].texture = to; pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+        let w = Float(to.width), h = Float(to.height)
+        var canvas = SIMD2<Float>(w, h), l = layer, touch = Touch()
+        l.box = SIMD4(0, 0, w, h); l.clip = SIMD4(-9, -9, w + 18, h + 18)
         e.setRenderPipelineState(pipe)
         e.setVertexBytes(&l, length: MemoryLayout<Layer>.stride, index: 0)
-        e.setVertexBytes(&size, length: 8, index: 1)
+        e.setVertexBytes(&canvas, length: 8, index: 1)
         e.setFragmentBytes(&l, length: MemoryLayout<Layer>.stride, index: 0)
-        e.setFragmentTexture(from, index: 0); e.setFragmentTexture(from, index: 1)
+        e.setFragmentBytes(&touch, length: MemoryLayout<Touch>.stride, index: 1)
+        for i in 0..<4 { e.setFragmentTexture((i < from.count ? from[i] : nil) ?? none, index: i) }
         e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         e.endEncoding()
-        if soften == nil { soften = MPSImageGaussianBlur(device: device, sigma: 9); soften?.edgeMode = .clamp }
-        soften?.encode(commandBuffer: commands, sourceTexture: small.from, destinationTexture: small.to)
-        return small.to
     }
 
     /// The chosen picture, filling the stream's shape. Drawn once.
     private func wallpaper(_ w: Int, _ h: Int) -> CVPixelBuffer? {
         guard let picture else { return nil }
         if let wall, wall.key == picture.key { return wall.buffer }
-        let b = drawn(w, h) { c in
-            c.interpolationQuality = .high
-            let iw = CGFloat(picture.image.width), ih = CGFloat(picture.image.height), k = max(CGFloat(w) / iw, CGFloat(h) / ih)
-            c.draw(picture.image, in: CGRect(x: (CGFloat(w) - iw * k) / 2, y: (CGFloat(h) - ih * k) / 2, width: iw * k, height: ih * k))
-        }
+        let b = filled(w, h, picture.image)
         if let b { wall = (picture.key, b) }
         return b
+    }
+    /// The picture behind the person in the webcam's.
+    private func roomPicture() -> CVPixelBuffer? {
+        guard let room else { return nil }
+        if let roomWall, roomWall.key == room.key { return roomWall.buffer }
+        let b = filled(1280, 720, room.image)
+        if let b { roomWall = (room.key, b) }
+        return b
+    }
+    private func filled(_ w: Int, _ h: Int, _ image: CGImage) -> CVPixelBuffer? {
+        drawn(w, h) { c in
+            c.interpolationQuality = .high
+            let iw = CGFloat(image.width), ih = CGFloat(image.height), k = max(CGFloat(w) / iw, CGFloat(h) / ih)
+            c.draw(image, in: CGRect(x: (CGFloat(w) - iw * k) / 2, y: (CGFloat(h) - ih * k) / 2, width: iw * k, height: ih * k))
+        }
     }
 
     /// Moving bars and a white square on every whole second, for the command line tools and tests.

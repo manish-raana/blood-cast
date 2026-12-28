@@ -44,7 +44,7 @@ private func main<T>(_ body: @MainActor () -> T) -> T { MainActor.assumeIsolated
 @_cdecl("bc_system_audio") public func bcSystemAudio(_ on: Int32) { Engine.shared.setComputerSound(on != 0) }
 @_cdecl("bc_motion") public func bcMotion(_ c: UnsafePointer<motion_Config>) { Engine.shared.setMotion(c.pointee) }
 @_cdecl("bc_style") public func bcStyle(_ s: UnsafePointer<BcStyle>) { Engine.shared.setStyle(s.pointee) }
-@_cdecl("bc_picture") public func bcPicture(_ path: UnsafePointer<UInt8>?, _ n: Int) -> Int32 { Engine.shared.setPicture(text(path, n)) ? 1 : 0 }
+@_cdecl("bc_picture") public func bcPicture(_ place: Int32, _ path: UnsafePointer<UInt8>?, _ n: Int) -> Int32 { Engine.shared.setPicture(text(path, n), camera: place == 1) ? 1 : 0 }
 @_cdecl("bc_privacy") public func bcPrivacy(_ on: Int32, _ screen: Int32, _ camera: Int32, _ sound: Int32, _ t: UnsafePointer<UInt8>?, _ n: Int) {
     Engine.shared.setPrivacy(.init(on: on != 0, screen: screen != 0, camera: camera != 0, text: text(t, n)), quiet: on != 0 && sound != 0)
 }

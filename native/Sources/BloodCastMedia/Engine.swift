@@ -30,6 +30,19 @@ final class Engine: @unchecked Sendable {
     private var source: (kind: Int32, id: UInt64) = (0, 0), wantsSound = false
     private var cameraID = "", micID = ""
     private var shot: ScreenCapture.Frame?, face: CVPixelBuffer?, last: CVPixelBuffer?
+    /// Where the person is in `face`, found while the style wants another background.
+    private var person: CVPixelBuffer?
+    private let cutout = Cutout()
+    /// Faces in the webcam picture, looked for while the touch-up is on.
+    private var faces: [Face] = [], seeking = false
+    /// Webcam pictures to pass over before looking again: none while a face moves, two while it is still.
+    private var skip = 0
+    private let finder = FaceFinder()
+    private var cutting = false, waiting: CVPixelBuffer?, missed = 0
+    /// Counts up whenever the webcam stops, so that nothing of it is shown afterwards.
+    private var sitting = 0
+    /// The webcam has filled the picture since `cam_full` was turned on.
+    private var faced = false
     private var motion = motion_Config(), style = BcStyle(), director = motion_Director(), told = motion_Input(), at = motion_Frame(), keysSeen = 0
     private var protected = Set<String>(), privacy = Privacy()
     private var dirty = false, asleep = false
@@ -85,10 +98,10 @@ final class Engine: @unchecked Sendable {
                 self.change { $0.capture_state = st }
             }
         }
-        camera.onFrame = { [weak self] b in self?.face = b; self?.dirty = true }
+        camera.onFrame = { [weak self] b in self?.saw(b) }
         camera.onState = { [weak self] st in
             guard let self else { return }
-            self.queue.async { if st != 2 { self.face = nil; self.dirty = true }; self.change { $0.camera_state = st } }
+            self.queue.async { if st != 2 { self.face = nil; self.person = nil; self.waiting = nil; self.faces = []; self.sitting += 1; self.dirty = true; self.seen(faces: 0) }; self.change { $0.camera_state = st } }
         }
         cursor.onChange = { [weak self] in self?.queue.async { self?.dirty = true } }
         sound.onState = { [weak self] st in self?.change { $0.mic_state = st } }
@@ -154,9 +167,16 @@ final class Engine: @unchecked Sendable {
     func setStyle(_ s: BcStyle) {
         shortcuts.set(s.keys != 0)
         cursor.set(s.cursor != 0)
-        queue.async { self.style = s; self.dirty = true; self.sync() }
+        queue.async {
+            // The outline is one of an older picture by the time it is wanted again.
+            if s.cam_back == 0 { self.person = nil; self.waiting = nil }
+            let looks = s.cam_back != 0
+            if looks != (self.style.cam_back != 0) { self.change { $0.cutout = looks ? 1 : 0 } }
+            self.style = s; self.dirty = true; self.sync()
+            if !self.touches { self.faces = []; self.seen(faces: 0) }
+        }
     }
-    func setPicture(_ path: String) -> Bool {
+    func setPicture(_ path: String, camera: Bool) -> Bool {
         var url = path.isEmpty ? NSScreen.main.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) } : URL(fileURLWithPath: path)
         var directory: ObjCBool = false
         // macOS answers with a folder when the desktop shows a slide show.
@@ -165,7 +185,7 @@ final class Engine: @unchecked Sendable {
               let src = CGImageSourceCreateWithURL(u as CFURL, nil),
               // Large photos are read at the size that is needed.
               let image = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 2560, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return false }
-        queue.async { self.art.picture = (u.path, image); self.dirty = true }
+        queue.async { if camera { self.art.room = (u.path, image) } else { self.art.picture = (u.path, image) }; self.dirty = true }
         return true
     }
     func setPrivacy(_ p: Privacy, quiet: Bool) {
@@ -198,6 +218,57 @@ final class Engine: @unchecked Sendable {
 
     private func sync() {
         screen.set(.init(kind: asleep ? 0 : source.kind, id: asleep ? 0 : source.id, w: canvas.w, h: canvas.h, fps: canvas.fps, sound: wantsSound, cursor: style.cursor == 0, detail: motion.zoom_mode != 0 ? 2 : 1, protected: protected))
+    }
+
+    // MARK: The person in front of the webcam
+
+    /// A new webcam picture. It is shown together with its own outline, never with an older one.
+    private func saw(_ b: CVPixelBuffer) {
+        seek(b)
+        guard style.cam_back != 0 else { face = b; person = nil; dirty = true; return }
+        // Until there is a first outline, what is shown is all blurred.
+        if person == nil { face = b; dirty = true }
+        if cutting { waiting = b; return }
+        cutting = true
+        let sitting = self.sitting, held = Carry(b)
+        cutout.find(in: b, fine: at.cam.h > 0.55) { [weak self] m in
+            guard let self else { return }
+            let m = m.map(Carry.init)
+            self.queue.async {
+                self.cutting = false
+                // The camera may have been turned off since.
+                if sitting == self.sitting, self.style.cam_back != 0 {
+                    self.face = held.value; self.person = m?.value; self.dirty = true
+                    self.missed = m == nil ? self.missed + 1 : 0
+                    let st: Int32 = m != nil ? 2 : self.missed >= 30 ? 4 : 0
+                    if st != 0, st != self.snap.now.cutout { self.change { $0.cutout = st } }
+                }
+                if let w = self.waiting { self.waiting = nil; self.saw(w) }
+            }
+        }
+    }
+
+    private var touches: Bool { style.cam_skin > 0 || style.cam_glow > 0 || style.cam_eyes > 0 }
+    private func seen(faces n: Int32) { if snap.now.faces != n { change { $0.faces = n } } }
+
+    /// Looks for faces in this picture, unless it still looks at an earlier one. The picture doesn't wait for
+    /// the answer: a face hardly moves in the few milliseconds that takes.
+    private func seek(_ b: CVPixelBuffer) {
+        guard touches, !seeking else { return }
+        if skip > 0 { skip -= 1; return }
+        seeking = true
+        let sitting = self.sitting
+        finder.find(in: b) { [weak self] found in
+            guard let self else { return }
+            self.queue.async {
+                self.seeking = false
+                guard sitting == self.sitting, self.touches else { return }
+                let was = self.faces
+                self.faces = FaceFinder.follow(was, found)
+                self.skip = FaceFinder.rests(was, self.faces) ? 2 : 0
+                self.seen(faces: Int32(self.faces.count))
+            }
+        }
     }
 
     // MARK: The clock
@@ -319,7 +390,7 @@ final class Engine: @unchecked Sendable {
     private func compose(_ time: Double) {
         dirty = false
         var s = Compositor.Scene()
-        s.screen = shot; s.camera = face; s.at = at; s.style = style
+        s.screen = shot; s.camera = face; s.person = person; s.faces = faces; s.at = at; s.style = style
         s.points = screen.points.now
         if source.kind >= 8 { s.points = 1512 }
         if source.kind == 9, let b = art.testCard(canvas.w, canvas.h, at: time) { s.screen = .init(buffer: b, content: CGRect(x: 0, y: 0, width: canvas.w, height: canvas.h)) }
@@ -335,10 +406,14 @@ final class Engine: @unchecked Sendable {
             if privacy.screen { s.screen = nil; s.cover = privacy.text }
             if privacy.camera { s.camera = nil }
             s.keys = nil
-        } else if (1...3).contains(source.kind), s.screen == nil, encoder != nil {
+        } else if (1...3).contains(source.kind), s.screen == nil, encoder != nil, motion.cam_full == 0 {
             // Nothing to show, or nothing that may be shown yet.
             s.cover = privacy.text; s.camera = nil
         }
+        // Someone who shows only themselves doesn't expect the screen when the webcam goes away or privacy
+        // mode hides it.
+        if motion.cam_full == 0 { faced = false } else if face != nil { faced = true }
+        if faced, s.camera == nil { s.screen = nil; s.keys = nil; s.cover = privacy.text }
         if s.screen == nil && s.camera == nil && s.cover == nil { queued(time, nil, show: true); return }
         let id = slots
         let made = art.compose(canvas.w, canvas.h, s) { [weak self] worked, took in

@@ -1,6 +1,8 @@
 # Progress
 
-Version 0.3.0. Last updated 27 December 2026.
+Version 0.4.0. Last updated 28 December 2026.
+
+**New in 0.4:** the background behind the person blurred or replaced, coloured frames, only the webcam, and face filters.
 
 **New in 0.3:** one stream to as many as four destinations at once.
 
@@ -14,6 +16,8 @@ Version 0.3.0. Last updated 27 December 2026.
 | P3 | Privacy shortcut and message, protected apps, safe handling of a lost source | Done |
 | P4 | Recording with or without a stream, cursor and zoom data, markers | Done. No separate tracks |
 | P5 | Webcam moves out of the way | Done |
+| P5 | Face filters: smoother skin, light, clearer eyes, five colour looks | Done with drawn faces. Not judged on a real one |
+| P5 | Webcam background, frames, only the webcam | Done with a made-up person. Not judged on a real face |
 | P5 | Privacy delay of 3 to 5 seconds | Built, **experimental**, off by default. Tested with local servers only |
 | P5 | Several destinations at once | Done against local servers |
 | P5 | Recognising secrets on screen | **Not built** |
@@ -24,9 +28,9 @@ Not planned: timeline or editor, scenes, accounts, cloud, analytics, subscriptio
 
 Automatically, on the current code:
 
-- **117 unit tests:** zoom and layout maths, coordinates at the edges, shortcut rules, stream states, several destinations, settings, lost devices,
+- **128 unit tests:** zoom and layout maths, coordinates at the edges, shortcut rules, stream states, several destinations, settings, lost devices,
   privacy and its delay, protected apps, recording rules
-- **23 streams and recordings on this Mac,** measured from the received video:
+- **30 streams and recordings on this Mac,** measured from the received video:
   - 30.00 and 60.00 frames a second, constant bitrate, keyframes, sound within 40 ms of the picture
   - A click zooms to 1.6 times in the stream and in the recording. Both hold the same encoded pictures
   - The view never shows an empty edge, and never jumps between two pictures
@@ -43,7 +47,14 @@ Automatically, on the current code:
     by itself
   - Two servers, and one can't be reached, or reads nothing for five seconds: the other loses nothing
   - Two servers with the delay on, and one comes back during privacy mode: neither gets a picture from the 3 seconds before it
-- **The release build:** the same 23 also pass with the program inside `build/BloodCast.app`
+  - A drawn person in front of stripes: the person stays the same, the stripes lose their contrast (254 as they are, 135 with the light
+    blur, 1 with the strong one), and no picture shows them sharp once they are hidden
+  - Vision itself, on a webcam picture without a person: all of it is blurred from the first picture on
+  - Only the webcam: no picture of the screen, not even when the webcam is turned off or privacy mode hides it
+  - Face filters on a drawn face, in light and dark skin and with a tilted head: the marks lose half or more of their contrast, the skin
+    keeps its colour and gets 8 to 16% brighter at most, mouth, nostrils, brows and pupils stay, and the room behind doesn't change.
+    Without a face nothing changes
+- **The release build:** the same 30 also pass with the program inside `build/BloodCast.app`
 - **Protected apps, on the real display:** the test window is in 92 of 240 pictures without protection, and in none of 239 with it
 
 Once, with scripts that aren't in the project, for the privacy delay:
@@ -88,6 +99,9 @@ the second fix below. That much load hasn't been repeated since; the test with a
 - **X, YouTube and Twitch.** Nothing was sent to a real service, because that could have been public. That includes X with a keyframe
   every 2 seconds, which it gets together with other services
 - **RTMPS to a trusted server.** Only the refusal was tested
+- **Whether the face filters look good on a real face,** with a beard, glasses, strong make-up or poor light
+- **How clean the outline is around a real person,** with hair, glasses, headphones or poor light. macOS doesn't take a drawing for a
+  person, so the tests bring their own outline
 - **A real webcam on a stream.** One was turned on and shown in the preview, nothing more. A real microphone, and unplugging either
 - **Going live to several destinations from the window.** The list, the choice and the upload hint were clicked through; the streams
   themselves were started from the command line
@@ -115,6 +129,7 @@ the second fix below. That much load hasn't been repeated since; the test with a
 - Protected apps apply to shared displays. Sharing a protected app itself is refused
 - Reduced effects come back with the next stream or recording, not earlier
 - VLC and other players built on ffmpeg play the sound of recordings 44 ms late. QuickTime is right
-- The webcam's background blur is macOS's own, in the video menu in the menu bar
+- For a second or two after a webcam background is chosen, all of the webcam picture is blurred while macOS loads its model
+- ⌃⌥C works while a stream or recording is on, like the shortcuts for holding the view and markers
 - Closing the window and Cmd+Q do the same: both quit, and ask first while live or recording
 - Dictation tools can't fill in the text fields

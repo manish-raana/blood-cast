@@ -8,7 +8,7 @@ pub const NAME: str = "BloodCast"
 
 /// What is open over the window.
 @derive(Copy, Eq, Show)
-pub enum Panel { None, Sources, Camera, Mic, Destinations, Edit, Quality, Effects, More, Recording, Settings, Apps, Quit }
+pub enum Panel { None, Sources, Camera, CameraFace, CameraMore, Mic, Destinations, Edit, Quality, Effects, More, Recording, Settings, Apps, Quit }
 
 /// The source the person picked.
 @derive(Eq, Show)
@@ -39,10 +39,10 @@ pub struct Note { text: str, bad: bool = true, fix: Fix = .None }
 
 /// The button on a note.
 @derive(Copy, Eq, Show)
-pub enum Fix { None, Retry, EditKey, ScreenSettings, CameraSettings, MicSettings, ChooseSource, KeysSettings, CaretSettings, PrivacyKeys, ShowFile, Elsewhere }
+pub enum Fix { None, Retry, EditKey, ScreenSettings, CameraSettings, MicSettings, ChooseSource, KeysSettings, CaretSettings, PrivacyKeys, ShowScreen, ShowFile, Elsewhere }
 
 pub fn Fix.label(f: Fix) -> str {
-    match f { .None => "", .Retry => "Try Again", .EditKey => "Edit Destination", .ScreenSettings | .CameraSettings | .MicSettings | .KeysSettings | .CaretSettings => "Open Settings", .PrivacyKeys => "Change", .ShowFile => "Show in Finder", .ChooseSource | .Elsewhere => "Choose Another" }
+    match f { .None => "", .Retry => "Try Again", .EditKey => "Edit Destination", .ScreenSettings | .CameraSettings | .MicSettings | .KeysSettings | .CaretSettings => "Open Settings", .PrivacyKeys => "Change", .ShowScreen => "Show Screen", .ShowFile => "Show in Finder", .ChooseSource | .Elsewhere => "Choose Another" }
 }
 
 pub struct App {
@@ -65,6 +65,8 @@ pub struct App {
     /// Turned on by the person, but macOS hasn't allowed it yet. It starts as soon as it may.
     wants_camera: bool = false
     wants_mic: bool = false
+    /// The webcam fills the picture, and the screen waits behind it. Not saved: a new start shows the screen.
+    facing: bool = false
     /// Privacy mode: viewers see a card instead of the screen and camera.
     hidden: bool = false
     muted: bool = false
@@ -113,6 +115,8 @@ pub enum Do {
     StopRecord
     Mark
     PickPicture
+    RoomPicture
+    PickRoom
     PickFolder
     ShowFile
     CameraEffects
@@ -149,6 +153,8 @@ pub enum Msg {
     Pick { source: Choice }
     CameraOnOff
     PickCamera { id: str }
+    /// Changes between only the webcam and the screen with it.
+    Face
     MicOnOff
     PickMic { id: str }
     SoundOnOff
@@ -192,6 +198,9 @@ pub enum Msg {
     PickPicture
     PictureFile { path: str }
     BadPicture
+    PickRoom
+    RoomFile { path: str }
+    BadRoom
     Lock
     Tape
     Mark
@@ -224,6 +233,7 @@ pub fn begin(move settings: cast.Settings, access: Access) -> App {
     a.message.set(a.settings.privacy.text)
     a.todo = [.Protect, .Canvas, .Motion, .Style, .Privacy, .ComputerSound, .Mute, .Shortcut]
     if needs_picture(a.settings.effects) { a.todo.push(.Picture) }
+    if a.settings.effects.room == .Picture { a.todo.push(.RoomPicture) }
     if a.settings.camera_on { a.todo.push(.Camera) }
     if a.settings.mic_on { a.todo.push(.Mic) }
     if access.screen == 1i32 {
@@ -243,7 +253,11 @@ pub fn App.is_recording(a: App) -> bool { a.media.record == RECORDING }
 pub fn App.is_busy(a: App) -> bool { a.stream.is_busy() || a.is_recording() }
 priv fn needs_picture(e: cast.Effects) -> bool { e.background == .Desktop || (e.background == .Picture && !e.picture.is_empty()) }
 pub fn App.has_source(a: App) -> bool { a.source.kind != NOTHING }
-pub fn App.can_start(a: App) -> bool { !a.stream.is_busy() && a.has_source() && a.media.capture < LOST }
+/// There is something to show: a screen that can be seen, or only the webcam.
+pub fn App.has_picture(a: App) -> bool { a.only_camera() || (a.has_source() && a.media.capture < LOST) }
+/// Viewers see the webcam and nothing else.
+pub fn App.only_camera(a: App) -> bool { a.facing && a.settings.camera_on }
+pub fn App.can_start(a: App) -> bool { !a.stream.is_busy() && a.has_picture() }
 /// What goes out to all destinations together.
 pub fn App.sending(a: App) -> u32 {
     let sum = 0u32
@@ -340,8 +354,8 @@ priv fn retry(mut a: App) {
 
 priv fn begin_stream(mut a: App) {
     if a.stream.is_busy() { return }
-    if !a.has_source() { a.panel = .Sources; a.todo.push(.ListSources); a.window = true; return }
-    if a.media.capture >= LOST { warn(mut a, "There's no picture to stream. Choose what to share.", .ChooseSource); a.window = true; return }
+    if !a.has_source() && !a.only_camera() { a.panel = .Sources; a.todo.push(.ListSources); a.window = true; return }
+    if !a.has_picture() { warn(mut a, "There's no picture to stream. Choose what to share.", .ChooseSource); a.window = true; return }
     let to = a.settings.targets()
     if to.is_empty() { open_form(mut a, .None); a.window = true; return }
     for d in to { if cast.check_server(d.server) is .Some(p) { open_form(mut a, .Some(d.id)); a.form.problem = .Some(p); a.window = true; return } }
@@ -404,31 +418,52 @@ priv fn save_form(mut a: App) {
     }
 }
 
+/// The webcam stopped by itself. If it was all that viewers saw, they get the pause screen and not the
+/// screen, until the person decides.
+priv fn camera_gone(mut a: App, text: str) {
+    let alone = a.facing && a.is_busy()
+    a.settings.camera_on = false
+    a.todo.push(.Camera)
+    if !alone { a.facing = false }
+    warn(mut a, if alone { "$text Viewers see a pause screen." } else { text }, if alone { .ShowScreen } else { .None })
+    a.todo.push(.Motion)
+}
+
+/// Goes back from only the webcam to the screen.
+priv fn show_screen(mut a: App) {
+    // With nothing to go back to, the choice comes first, and viewers keep what they have.
+    if !a.has_source() && a.is_busy() { a.panel = .Sources; a.window = true; a.todo.push(.ListSources); return }
+    a.facing = false
+    a.todo.push(.Motion)
+}
+
 /// Reacts to a camera, microphone or source going away.
+priv fn away_text(a: App, what: str) -> str { if !a.stream.is_busy() { what.clone() } else if a.only_camera() { "$what Viewers still see your camera." } else { "$what Viewers see a pause screen." } }
 priv fn device_news(mut a: App, was: Snapshot) {
     let is = a.media
     if is.capture != was.capture {
         if is.capture == LOST && a.has_source() {
             let what = if a.source.kind == DISPLAY { "That display was disconnected." } else if a.source.kind == WINDOW { "That window was closed." } else { "That app quit." }
             // Viewers see the privacy card. Nothing else is shared in its place.
-            warn(mut a, if a.stream.is_busy() { "$what Viewers see a pause screen." } else { what }, .ChooseSource)
-            a.seen = false
+            warn(mut a, away_text(a, what), .ChooseSource)
+            a.seen = a.seen && a.only_camera()
         }
         if is.capture == AWAY && a.has_source() {
             let what = if a.source.kind == DISPLAY { "That display is asleep." } else if a.source.kind == WINDOW { "That window is hidden or closed." } else { "That app has no window showing." }
             // It resumes by itself if it comes back.
-            warn(mut a, if a.stream.is_busy() { "$what Viewers see a pause screen." } else { what }, .ChooseSource)
-            a.seen = false
+            warn(mut a, away_text(a, what), .ChooseSource)
+            a.seen = a.seen && a.only_camera()
         }
         if is.capture == BROKEN { warn(mut a, "The screen couldn't be captured. Choose it again.", .ChooseSource); a.seen = false }
         if is.capture == DENIED { warn(mut a, "BloodCast isn't allowed to record the screen.", .ScreenSettings); a.seen = false }
         if is.capture == ON { if a.note is .Some(n) { if n.fix == .ChooseSource || n.fix == .ScreenSettings { a.note = .None } } }
     }
     if is.camera != was.camera && a.settings.camera_on {
-        if is.camera == LOST { a.settings.camera_on = false; a.todo.push(.Camera); warn(mut a, "The camera was disconnected.", .None) }
-        if is.camera == BROKEN { a.settings.camera_on = false; a.todo.push(.Camera); warn(mut a, "The camera sends no picture. Open the lid if it's closed, and quit other apps that use the camera.", .None) }
-        if is.camera == DENIED { a.settings.camera_on = false; a.todo.push(.Camera); blocked(mut a, NO_CAMERA, .CameraSettings) }
+        if is.camera == LOST { camera_gone(mut a, "The camera was disconnected.") }
+        if is.camera == BROKEN { camera_gone(mut a, "The camera sends no picture. Open the lid if it's closed, and quit other apps that use the camera.") }
+        if is.camera == DENIED { camera_gone(mut a, NO_CAMERA); blocked(mut a, NO_CAMERA, .CameraSettings) }
     }
+    if is.cutout == BROKEN && was.cutout != BROKEN && a.settings.camera_on { warn(mut a, "You couldn't be told apart from your background, so your whole camera picture is blurred.", .None) }
     if is.mic != was.mic && a.settings.mic_on {
         if is.mic == LOST { a.settings.mic_on = false; a.todo.push(.Mic); warn(mut a, "The microphone was disconnected. Viewers can't hear you.", .None) }
         if is.mic == BROKEN { a.settings.mic_on = false; a.todo.push(.Mic); warn(mut a, "The microphone couldn't start.", .None) }
@@ -449,6 +484,7 @@ priv fn change_effects(mut a: App, move to: cast.Effects) {
     // Your own picture becomes the background once there is one.
     let ask_picture = to.background == .Picture && to.picture.is_empty()
     if ask_picture { to.background = was.background; a.todo.push(.PickPicture) }
+    if to.room == .Picture && to.room_picture.is_empty() { to.room = was.room; a.todo.push(.PickRoom) }
     // The encoder's picture has one shape from start to end.
     if (was.layout == .Vertical) != (to.layout == .Vertical) {
         if a.is_busy() { warn(mut a, "Stop first to change between wide and vertical.", .None); return }
@@ -475,6 +511,11 @@ priv fn ask_keys(mut a: App) { a.todo.push(.Ask { what: KEYS }); warn(mut a, "To
 priv fn keep(mut a: App) { a.unsaved = false; a.todo.push(.Save) }
 
 priv fn turn_camera(mut a: App, on: bool) {
+    if !on && a.facing {
+        // Then there would be nothing left to send.
+        if !a.has_source() && a.is_busy() { warn(mut a, "Your camera is all viewers see. Share a screen first, or stop.", .ShowScreen); a.window = true; return }
+        show_screen(mut a)
+    }
     if on && a.access.camera == 2i32 { blocked(mut a, NO_CAMERA, .CameraSettings); return }
     if on {
         a.settings.camera = device(a.devices, a.settings.camera, true)
@@ -533,7 +574,7 @@ pub fn step(mut a: App, move msg: Msg) {
         }
         .Plugged { devices } => {
             a.devices = move devices
-            if a.settings.camera_on && device(a.devices, a.settings.camera, true) != a.settings.camera { a.settings.camera_on = false; a.todo.push(.Camera); warn(mut a, "The camera was disconnected.", .None) }
+            if a.settings.camera_on && device(a.devices, a.settings.camera, true) != a.settings.camera { camera_gone(mut a, "The camera was disconnected.") }
             if a.settings.mic_on && device(a.devices, a.settings.mic, false) != a.settings.mic { a.settings.mic_on = false; a.todo.push(.Mic); warn(mut a, "The microphone was disconnected. Viewers can't hear you.", .None) }
         }
         .Allowed { access } => {
@@ -563,6 +604,8 @@ pub fn step(mut a: App, move msg: Msg) {
         }
         .Kind { kind } => a.kind = kind
         .Pick { source } => {
+            // Without a screen only the webcam was shown. Choosing one means showing it.
+            if a.facing && !a.has_source() { a.facing = false; a.todo.push(.Motion) }
             if source != a.source || a.media.capture >= LOST {
                 a.source = move source
                 a.seen = false
@@ -577,6 +620,11 @@ pub fn step(mut a: App, move msg: Msg) {
             for s in a.sources { if s.away && s.kind == APP && a.source.kind == APP && s.id == a.source.id { a.note = .Some(Note { text: "${s.title} isn't on this desktop. It shows when you switch to it.", bad: false, fix: .Elsewhere }) } }
         }
         .CameraOnOff => turn_camera(mut a, !a.settings.camera_on)
+        .Face => {
+            if a.facing { show_screen(mut a); return }
+            if !a.settings.camera_on { turn_camera(mut a, true) }
+            if a.settings.camera_on { a.facing = true; a.todo.push(.Motion) }
+        }
         .PickCamera { id } => { a.settings.camera = id; turn_camera(mut a, true) }
         .MicOnOff => {
             // While live the button only mutes, so the device stays open and comes back at once.
@@ -654,7 +702,7 @@ pub fn step(mut a: App, move msg: Msg) {
             a.form.problem = .Some(.NoKey)
         }
         .Trouble { text, fix } => warn(mut a, text, fix)
-        .Stop => { stop_stream(mut a); if a.with_stream { a.with_stream = false; a.todo.push(.StopRecord) }; if a.note is .Some(n) { if !n.bad { a.note = .None } }; if !a.is_recording() { a.hidden = false; a.muted = false }; a.todo.push(.Privacy); a.todo.push(.Mute) }
+        .Stop => { stop_stream(mut a); if a.facing && !a.settings.camera_on { a.facing = false; a.todo.push(.Motion) }; if a.with_stream { a.with_stream = false; a.todo.push(.StopRecord) }; if a.note is .Some(n) { if !n.bad { a.note = .None } }; if !a.is_recording() { a.hidden = false; a.muted = false }; a.todo.push(.Privacy); a.todo.push(.Mute) }
         .Private => {
             a.hidden = !a.hidden
             a.todo.push(.Privacy)
@@ -710,11 +758,27 @@ pub fn step(mut a: App, move msg: Msg) {
             keep(mut a)
             warn(mut a, "That picture couldn't be opened.", .None)
         }
+        .PickRoom => a.todo.push(.PickRoom)
+        .RoomFile { path } => {
+            a.settings.effects.room_picture = path
+            a.settings.effects.room = .Picture
+            a.todo.push(.RoomPicture)
+            a.todo.push(.Style)
+            keep(mut a)
+        }
+        .BadRoom => {
+            // Never back to the real room by itself.
+            a.settings.effects.room = .Blur
+            a.settings.effects.room_picture = ""
+            a.todo.push(.Style)
+            keep(mut a)
+            warn(mut a, "That picture couldn't be opened, so your background is blurred.", .None)
+        }
         .Lock => { a.locked = !a.locked; a.todo.push(.Motion) }
         .Tape => {
             if a.is_recording() { a.with_stream = false; a.todo.push(.StopRecord) }
-            else if !a.has_source() { a.panel = .Sources; a.todo.push(.ListSources); a.window = true }
-            else if a.media.capture >= LOST { warn(mut a, "There's no picture to record. Choose what to share.", .ChooseSource) }
+            else if !a.has_source() && !a.only_camera() { a.panel = .Sources; a.todo.push(.ListSources); a.window = true }
+            else if !a.has_picture() { warn(mut a, "There's no picture to record. Choose what to share.", .ChooseSource) }
             else { a.note = .None; a.with_stream = false; a.todo.push(.Record) }
         }
         .Mark => if a.is_recording() { a.todo.push(.Mark) }
@@ -763,6 +827,7 @@ pub fn step(mut a: App, move msg: Msg) {
                 .KeysSettings => a.todo.push(.AccessSettings { what: KEYS })
                 .CaretSettings => a.todo.push(.AccessSettings { what: CARET })
                 .PrivacyKeys => a.panel = .Settings
+                .ShowScreen => show_screen(mut a)
                 .ShowFile => a.todo.push(.ShowFile)
                 .ChooseSource | .Elsewhere => { a.panel = .Sources; a.todo.push(.ListSources) }
             }

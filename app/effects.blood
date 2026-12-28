@@ -108,7 +108,7 @@ priv fn effects_menu(a: App, mut v: ui.View<Msg>) {
 priv fn layout_button(mut v: ui.View<Msg>, l: cast.Layout, on: bool, move msg: Msg) {
     let s = cast.Settings { camera_on: true, overlay: cast.Overlay { scale: .Large, shape: .Rounded } }
     s.effects.layout = l
-    let c = motion_of(s, false)
+    let c = motion_of(s, false, false)
     let p = motion.plan(motion.Config { padding: if l == .Floating { 0.12 } else { 0.0 }, ..c }, 16.0 / 9.0)
     pressable(mut v, "l${l.label()}", "Layout: ${l.label()}", 34.0, 28.0, ui.Style { radius: 6.0, bg: .Some(if on { rgb(0x3A3A3Eu32) } else { ui.Color.clear() }), ..surface(.Bare, true) }, move msg) { mut v =>
         let h: f32 = 17.0
@@ -130,15 +130,16 @@ priv fn part(mut v: ui.View<Msg>, key: str, b: motion.Box, w: f32, h: f32, color
 }
 
 priv fn swatch(mut v: ui.View<Msg>, b: cast.Background, on: bool, move msg: Msg) {
-    pressable(mut v, "b${b.label()}", "Background: ${b.label()}", 30.0, 28.0, surface(.Bare, true), move msg) { mut v =>
+    let (c, _) = b.colors()
+    let plain = b == .Graphite || b == .Ember || b == .Ocean
+    colored(mut v, "Background: ${b.label()}", if plain { c } else { RAISED }, match b { .None => "slash.circle", .Blur => "drop.fill", .Desktop => "display", .Picture => "photo", _ => "" }, on, move msg)
+}
+/// A round button in a colour, or with a symbol in it.
+priv fn colored(mut v: ui.View<Msg>, label: str, color: u32, name: str, on: bool, move msg: Msg) {
+    pressable(mut v, label, label, 30.0, 28.0, surface(.Bare, true), move msg) { mut v =>
         v.row("face", ui.Box { align: .Center, justify: .Center, ..ui.Box.fixed(30.0, 28.0) }) { mut v =>
-            let (c, _) = b.colors()
-            let plain = b == .Graphite || b == .Ember || b == .Ocean
-            let st = v.style(ui.Style { bg: .Some(rgb(if plain { c } else { RAISED })), radius: 10.0, border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { rgb(WHITE) } else { glow(0.2) }), transition: quick(), ..ui.Style.plain() })
-            v.row("dot", ui.Box { style: st, align: .Center, justify: .Center, ..ui.Box.fixed(20.0, 20.0) }) { mut v =>
-                let name = match b { .None => "slash.circle", .Blur => "drop.fill", .Desktop => "display", .Picture => "photo", _ => "" }
-                if !name.is_empty() { symbol(mut v, "icon", name, 9.0, INK) }
-            }
+            let st = v.style(ui.Style { bg: .Some(rgb(color)), radius: 10.0, border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { rgb(WHITE) } else { glow(0.2) }), transition: quick(), ..ui.Style.plain() })
+            v.row("dot", ui.Box { style: st, align: .Center, justify: .Center, ..ui.Box.fixed(20.0, 20.0) }) { mut v => if !name.is_empty() { symbol(mut v, "icon", name, 9.0, INK) } }
         }
     }
 }

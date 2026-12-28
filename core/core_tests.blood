@@ -218,3 +218,22 @@ test "the webcam keeps its shape in a tall picture" {
         assert a.x > 0.0 && a.y > 0.0 && a.x + a.w < 1.0 && a.y + a.h < 1.0
     }
 }
+
+test "settings from before webcam backgrounds and frames keep the webcam as it was" {
+    let s = read_settings("{\"effects\":{\"cam_border\":false}}")
+    assert s.effects.room == .Real && s.effects.ring == .None && !s.effects.cam_border
+    s.effects.room = .Blur
+    s.effects.ring = .Ocean
+    let t = read_settings(std.json.encode(s))
+    assert t.effects == s.effects
+}
+
+test "settings from before the face filters have them off, and new ones are kept" {
+    let s = read_settings("{\"effects\":{\"room\":\"Blur\"}}")
+    assert !s.effects.touches() && s.effects.look == .None && s.effects.room == .Blur
+    s.effects.skin = .Light
+    s.effects.eyes = true
+    s.effects.look = .Film
+    let t = read_settings(std.json.encode(s))
+    assert t.effects == s.effects && t.effects.touches()
+}

@@ -87,6 +87,7 @@ typedef struct motion_Director {
     motion_Value shadow;
     motion_Value cam_radius;
     motion_Value cam_alpha;
+    motion_Value cam_front;
     double dodge_at;
     double covered;
     double put_x;
@@ -99,10 +100,10 @@ typedef struct motion_Director {
     int32_t dragging;
 } motion_Director;
 #if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
-static_assert(sizeof(motion_Director) == 704, "motion_Director size mismatch");
+static_assert(sizeof(motion_Director) == 720, "motion_Director size mismatch");
 static_assert(alignof(motion_Director) == 8, "motion_Director alignment mismatch");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(motion_Director) == 704, "motion_Director size mismatch");
+_Static_assert(sizeof(motion_Director) == 720, "motion_Director size mismatch");
 _Static_assert(_Alignof(motion_Director) == 8, "motion_Director alignment mismatch");
 #endif
 
@@ -131,12 +132,14 @@ typedef struct motion_Config {
     int32_t cam_smart;
     int32_t locked;
     int32_t keys_at;
+    int32_t cam_full;
+    int32_t unused;
 } motion_Config;
 #if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
-static_assert(sizeof(motion_Config) == 168, "motion_Config size mismatch");
+static_assert(sizeof(motion_Config) == 176, "motion_Config size mismatch");
 static_assert(alignof(motion_Config) == 8, "motion_Config alignment mismatch");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(motion_Config) == 168, "motion_Config size mismatch");
+_Static_assert(sizeof(motion_Config) == 176, "motion_Config size mismatch");
 _Static_assert(_Alignof(motion_Config) == 8, "motion_Config alignment mismatch");
 #endif
 
@@ -186,6 +189,7 @@ typedef struct motion_Frame {
     double shadow;
     double cam_radius;
     double cam_alpha;
+    double cam_front;
     double zoom;
     double cursor_x;
     double cursor_y;
@@ -199,10 +203,10 @@ typedef struct motion_Frame {
     int32_t unused;
 } motion_Frame;
 #if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
-static_assert(sizeof(motion_Frame) == 296, "motion_Frame size mismatch");
+static_assert(sizeof(motion_Frame) == 304, "motion_Frame size mismatch");
 static_assert(alignof(motion_Frame) == 8, "motion_Frame alignment mismatch");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(motion_Frame) == 296, "motion_Frame size mismatch");
+_Static_assert(sizeof(motion_Frame) == 304, "motion_Frame size mismatch");
 _Static_assert(_Alignof(motion_Frame) == 8, "motion_Frame alignment mismatch");
 #endif
 

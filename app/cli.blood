@@ -66,10 +66,11 @@ fn read_script(text: str) -> Vec<Cue> fails { Refused } {
 
 priv fn text_file(path: str) -> str needs { std.sys.Fs } fails { Refused } { try { std.sys.Fs.read_text(path)? } catch { _ => fail Refused { why: "Can't read $path" } } }
 
-priv fn show_look(s: cast.Settings, locked: bool) needs { Native } {
-    Native.motion(motion_of(s, locked))
+priv fn show_look(s: cast.Settings, locked: bool, facing: bool) needs { Native } {
+    Native.motion(motion_of(s, locked, facing))
     Native.style(style_of(s, Access { keys: 1i32 }))
     Native.protect(protected_ids(s))
+    if s.effects.room == .Picture { let _ = Native.picture(1i32, std.bytes.of_str(s.effects.room_picture)) }
 }
 
 /// Privacy mode, in the order in which the app does it.
@@ -78,19 +79,21 @@ priv fn hide(p: cast.Privacy, on: bool) needs { Native } {
     if on { Native.discard() }
 }
 
-priv fn play(c: Cue, mut s: cast.Settings, mut locked: bool, plan: cast.Plan) needs { Native, std.sys.Fs } fails { Refused } {
+priv fn play(c: Cue, mut s: cast.Settings, mut locked: bool, mut facing: bool, plan: cast.Plan) needs { Native, std.sys.Fs } fails { Refused } {
     let n: Vec<f64> = []
     for a in c.args { n.push(try { std.json.decode<f64>(a)? } catch { _ => 0.0 }) }
-    let need: u64 = match c.what { "move" | "down" | "up" => 2, "keys" => 1, "look" | "record" | "private" => 1, _ => 0 }
+    let need: u64 = match c.what { "move" | "down" | "up" => 2, "keys" => 1, "face" | "look" | "record" | "private" => 1, _ => 0 }
     if c.args.len() < need { fail Refused { why: "Too few values for ${c.what}" } }
     match c.what {
         "move" | "up" => Native.test_pointer(n[0], n[1], 0i32)
         "down" => Native.test_pointer(n[0], n[1], 1i32)
         // Command and a letter: its key code comes from the same table as the app's own shortcut.
         "keys" => { let k = cast.Shortcut { key: c.args[0].clone() }; if k.code() is .Some(code) { Native.test_shortcut(code.to_i32(), k.key.byte(0).to_u32() + 32u32, 1i32) } }
-        "look" => { s = cast.read_settings(text_file(c.args[0])?); show_look(s, locked) }
+        "look" => { s = cast.read_settings(text_file(c.args[0])?); show_look(s, locked, facing) }
+        "face" => { facing = c.args[0] == "on"; Native.motion(motion_of(s, locked, facing)) }
+        "camera" => { s.camera_on = c.args.len() > 0 && c.args[0] == "on"; Native.camera(std.bytes.of_str(if s.camera_on { "bloodcast-test-camera" } else { "" })) }
         "private" => hide(s.privacy, c.args[0] == "on")
-        "lock" => { locked = !locked; Native.motion(motion_of(s, locked)) }
+        "lock" => { locked = !locked; Native.motion(motion_of(s, locked, facing)) }
         "mark" => Native.record_mark()
         "record" => Native.record(std.bytes.of_str(c.args[0]), plan.video_kbps * 2i32, plan.audio_kbps, 1i32)
         "endrecord" => Native.record_stop()
@@ -115,14 +118,15 @@ pub fn stream_command(args: [str]) needs { Native, std.sys.Stdio, std.sys.Fs } f
         s0.overlay = cast.Overlay { shape: if run.camera == "circle" { .Circle } else { .Rounded }, scale: .Large, mirror: run.camera == "circle" }
     }
     let locked = false
+    let facing = false
     let cues = if run.script.is_empty() { [] } else { read_script(text_file(run.script)?)? }
     let next: u64 = 0
 
     let plan = cast.plan_for_all(run.platforms, run.quality)
     let (width, height) = size_of(plan, s0.effects)
     Native.canvas(width, height, plan.fps)
-    show_look(s0, locked)
-    if s0.effects.background == .Desktop || s0.effects.background == .Picture { let _ = Native.picture(std.bytes.of_str(s0.effects.picture)) }
+    show_look(s0, locked, facing)
+    if s0.effects.background == .Desktop || s0.effects.background == .Picture { let _ = Native.picture(0i32, std.bytes.of_str(s0.effects.picture)) }
     // The real pointer has no business in a scripted run.
     if !cues.is_empty() || run.source == "map" || run.source == "test" { Native.test_pointer(0.5, 0.5, 0i32) }
     match run.source {
@@ -173,7 +177,7 @@ pub fn stream_command(args: [str]) needs { Native, std.sys.Stdio, std.sys.Fs } f
         orders = []
         Native.pump(if cues.is_empty() { 0.05 } else { 0.01 })
         let t = Native.now()
-        while next < cues.len() && cues[next].at <= t - begin { play(cues[next], mut s0, mut locked, plan)?; next += 1 }
+        while next < cues.len() && cues[next].at <= t - begin { play(cues[next], mut s0, mut locked, mut facing, plan)?; next += 1 }
         let now = look()
         let links = look_links(to.len())
         for i in 0..to.len() {

@@ -5,7 +5,7 @@
 
 Nothing leaves the machine: every server listens on 127.0.0.1.
 """
-import array, json, os, signal, subprocess, sys, tempfile, threading, time
+import array, json, math, os, signal, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.environ.get("BLOODCAST", os.path.join(ROOT, "build", "bloodcast-dev"))
@@ -205,10 +205,10 @@ def script(c, *lines):
     return path
 
 
-def record(c, *args, seconds=8):
+def record(c, *args, seconds=8, who="1"):
     """Records without a stream."""
     out = f"{DIR}/{c.name}.mp4"
-    p = subprocess.run([APP, "stream", "-", "--seconds", str(seconds), "--source", "map", "--record", out, *args], input="", capture_output=True, text=True, timeout=60, env={**os.environ, "BLOODCAST_TEST_CAMERA": "1"})
+    p = subprocess.run([APP, "stream", "-", "--seconds", str(seconds), "--source", "map", "--record", out, *args], input="", capture_output=True, text=True, timeout=60, env={**os.environ, "BLOODCAST_TEST_CAMERA": who})
     c.that(p.returncode == 0, "it recorded without a stream" if p.returncode == 0 else f"recording failed: {p.stderr.strip().splitlines()[-1:]}")
     return out
 
@@ -319,6 +319,145 @@ def layouts(c, port):
     jump = max(sum(abs(x - y) for x, y in zip(a, b)) / len(a) for (_, a), (_, b) in zip(fs, fs[1:]))
     cut = max(sum(abs(x - y) for x, y in zip(a, b)) / len(a) for (_, a), (_, b) in zip(fs, fs[24:]))
     c.that(jump < cut * 0.6, f"changing between them is gradual: a frame differs from the next by {jump:.0f} at most, a hard cut would be {cut:.0f}")
+
+
+def big(path, w=640, h=360):
+    """Every frame, large enough to see details."""
+    return shown(path, w, h)
+
+
+def rooms(c, port):
+    """A green figure sits in front of red and blue stripes. The figure has to stay as it is while the
+    stripes are blurred or replaced, and from then on no picture may show them sharp."""
+    photo = f"{DIR}/{c.name}.png"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xFFFF00:s=800x600", "-frames:v", "1", photo], check=True)
+    def file(n, **kw):
+        path = f"{DIR}/{c.name}-{n}.json"
+        json.dump({"camera_on": True, "effects": {"zoom": False, "cam_shadow": False, "cam_border": False, "room": n, **kw}, "overlay": {"x": 1, "y": 1, "shape": "Rounded", "scale": "Large", "mirror": False}}, open(path, "w"))
+        return path
+    names = ["Real", "Soft", "Blur", "Ocean", "Picture"]
+    lines = [f"{1 + i * 1.2:.1f} look {file(n, ring='Meadow' if n == 'Blur' else 'None', room_picture=photo)}" for i, n in enumerate(names)]
+    fs = big(record(c, "--camera", "rounded", "--look", file("Real"), "--script", script(c, *lines), seconds=7.5, who="person"))
+    # The webcam's box in a 640 by 360 picture, as `Overlay.area` puts it.
+    bh, bw = 144, 192
+    x0, y0 = 640 - bw - 12.6, 360 - bh - 12.6
+    def at(f, u, v): i = (int(y0 + v * bh) * 640 + int(x0 + u * bw)) * 3; return f[i:i + 3]
+    def stripes(f):
+        row = [at(f, u / bw, 0.2) for u in range(8, 50)]
+        return max(p[0] for p in row) - min(p[0] for p in row)
+    seen = {n: next(f for t, f in fs if t > 1 + i * 1.2 + 0.9) for i, n in enumerate(names)}
+    green = [at(f, 0.5, v) for f in seen.values() for v in (0.4, 0.9)]
+    c.that(all(p[1] > 200 and p[0] < 60 and p[2] < 60 for p in green), "the person looks the same with every background")
+    s = {n: stripes(f) for n, f in seen.items()}
+    c.that(s["Real"] > 200 and 30 < s["Soft"] < s["Real"] * 0.7 and s["Blur"] < 15, f"contrast of the stripes behind: {s['Real']} as it is, {s['Soft']} a little blurred, {s['Blur']} blurred")
+    ocean, own = at(seen["Ocean"], 0.1, 0.2), at(seen["Picture"], 0.1, 0.2)
+    c.that(ocean[2] > ocean[0] + 30 and s["Ocean"] < 10 and min(own[:2]) > 220 and own[2] < 40, f"other backgrounds: {tuple(ocean)} for Ocean, {tuple(own)} for a yellow picture")
+    glow = [at(seen["Blur"], u, 0.35) for u in (0.36, 0.64)]
+    c.that(all(p[1] < 60 for p in glow), f"no glow around the person: green is {max(p[1] for p in glow)} next to them")
+    sharp = [t for t, f in fs if t > 2.3 and stripes(f) > s["Soft"] + 25]
+    c.that(not sharp, f"{len(sharp)} pictures with the room in them after it was hidden")
+    i = (int(y0 + bh / 2) * 640 + int(x0 - 2)) * 3
+    ring = seen["Blur"][i:i + 3]
+    c.that(ring[1] > 140 and ring[1] > ring[2] + 25, f"the coloured frame is there: {tuple(ring)}")
+
+
+def nobody(c, port):
+    """The real person finder, on a picture without a person: everything has to be blurred."""
+    fs = big(record(c, "--camera", "rounded", "--look", look(c, effects={"zoom": False, "room": "Blur"}), seconds=7))
+    def edge(f):
+        y, x0 = 270, 640 - 192 - 12.6
+        row = [f[(y * 640 + int(x0 + u)) * 3] for u in range(66, 126)]
+        return max(abs(a - b) for a, b in zip(row, row[1:]))
+    worst = max(edge(f) for t, f in fs)
+    c.that(worst < 40, f"the edge between the two halves is never sharp: {worst} from one pixel to the next at most")
+
+
+FILTERS = ["None", "Warm", "Rosy", "Fresh", "Film", "Mono"]
+
+
+def filters(c, tone, tilt):
+    """A drawn face, which Vision takes for a real one, fills the picture. The filters have to change the
+    skin and leave the rest alone, on light and on dark skin."""
+    photo = f"{DIR}/{c.name}.png"
+    subprocess.run(["swift", f"{ROOT}/scripts/face.swift", tone, photo, str(tilt)], check=True, capture_output=True)
+    def file(n, **kw):
+        path = f"{DIR}/{c.name}-{n}.json"
+        json.dump({"camera_on": True, "effects": {"zoom": False, **kw}, "overlay": {"mirror": False}}, open(path, "w"))
+        return path
+    steps = [("off", {}), ("light", {"skin": "Light", "glow": "Light", "eyes": True}), ("strong", {"skin": "Strong", "glow": "Strong", "eyes": True}),
+             ("blur", {"skin": "Strong", "look": "Mono", "room": "Blur"})] + [(n, {"look": n}) for n in FILTERS[1:]]
+    lines = ["0 face on"] + [f"{1.2 + i * 0.8:.1f} look {file(n, **kw)}" for i, (n, kw) in enumerate(steps)]
+    fs = big(record(c, "--camera", "rounded", "--look", file("off"), "--script", script(c, *lines), seconds=9, who=photo))
+    seen = {n: next(f for t, f in fs if t > 1.2 + i * 0.8 + 0.65) for i, (n, _) in enumerate(steps)}
+    turn = math.radians(tilt)
+    def patch(f, x, y, r):
+        """Pixels around a point of the drawing, which counts from the bottom left and tilts around its middle."""
+        dx, dy = x - 640, y - 385
+        px, py = 640 + dx * math.cos(turn) - dy * math.sin(turn), 385 + dx * math.sin(turn) + dy * math.cos(turn)
+        u, v = int(px / 2), int((720 - py) / 2)
+        return [f[((v + j) * 640 + u + i) * 3:][:3] for j in range(-r, r + 1) for i in range(-r, r + 1)]
+    def light(p): return [0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2] for q in p]
+    def mean(v): return sum(v) / len(v)
+    def rough(f):
+        """How much neighbours differ on cheeks, forehead and chin, as a share of their brightness."""
+        out = []
+        for x, y in ((560, 345), (720, 345), (640, 515), (640, 225)):
+            v = light(patch(f, x, y, 9))
+            out.append(mean([abs(a - b) for a, b in zip(v, v[1:])]) / mean(v))
+        return mean(out)
+    def cheek(f): return mean(light(patch(f, 640, 480, 6)))
+    r = {n: rough(seen[n]) for n in ("off", "light", "strong")}
+    c.that(r["strong"] < r["off"] * 0.5 and r["strong"] < r["light"] < r["off"] * 0.85, f"marks on the skin: {r['off'] * 100:.1f}% as they are, {r['light'] * 100:.1f}% light, {r['strong'] * 100:.1f}% strong")
+    k = {n: cheek(seen[n]) for n in seen}
+    c.that(1.02 < k["light"] / k["off"] < k["strong"] / k["off"] < 1.3, f"the skin is {(k['light'] / k['off'] - 1) * 100:.0f}% and {(k['strong'] / k['off'] - 1) * 100:.0f}% brighter")
+    def tint(f): p = patch(f, 640, 480, 6); s = [sum(q[i] for q in p) for i in range(3)]; return [v / sum(s) for v in s]
+    c.that(max(abs(a - b) for a, b in zip(tint(seen["off"]), tint(seen["strong"]))) < 0.02, "it keeps its colour")
+    def features(f): return [mean(light(patch(f, 640, 480, 4))) - mean(light(patch(f, x, y, 1))) for x, y in ((640, 268), (628, 323), (652, 323), (580, 453), (700, 453), (580, 410), (700, 410))]
+    c.that(all(b > a * 0.8 for a, b in zip(features(seen["off"]), features(seen["strong"]))), "mouth, nostrils, brows and pupils stay as dark against the skin")
+    white = [mean(light(patch(seen[n], x, 410, 1))) for n in ("off", "strong") for x in (564, 684)]
+    c.that(white[2] > white[0] + 4 and white[3] > white[1] + 4, f"the eyes are clearer: {white[0]:.0f} to {white[2]:.0f}")
+    rest = [i for i in range(0, 640 * 360) if i % 640 < 130 or i % 640 > 510]
+    other = mean([abs(seen["off"][i * 3 + 1] - seen["strong"][i * 3 + 1]) for i in rest])
+    c.that(other < 1.5, f"the room stays as it is: {other:.2f} of 255 different")
+    looks = [mean([mean([p[i] for p in patch(seen[n if n != 'None' else 'off'], 640, 480, 6)]) for i in range(3)]) for n in FILTERS]
+    colors = {n: tint(seen[n]) for n in FILTERS[1:]}
+    c.that(colors["Warm"][2] < tint(seen["off"])[2] and max(colors["Mono"]) - min(colors["Mono"]) < 0.02 and all(0.75 < v / looks[0] < 1.35 for v in looks), "the looks change the colours and leave the skin about as bright: " + ", ".join(f"{n} {v / looks[0]:.2f}" for n, v in zip(FILTERS[1:], looks[1:])))
+    c.that(min(b - a for (a, _), (b, _) in zip(fs, fs[1:])) > 0 and len(fs) > (fs[-1][0] - fs[0][0]) * 30 * 0.95, "no picture is lost")
+
+
+def faceless(c, port):
+    """Without a face the touch-up changes nothing."""
+    box = {"x": 1, "y": 1, "shape": "Rounded", "scale": "Large", "mirror": False}
+    plain = look(c, camera_on=True, overlay=box, effects={"zoom": False})
+    os.replace(plain, plain + ".off")
+    fs = big(record(c, "--camera", "rounded", "--look", plain + ".off", "--script", script(c, f"2 look {look(c, camera_on=True, overlay=box, effects={'zoom': False, 'skin': 'Strong', 'glow': 'Strong', 'eyes': True})}"), seconds=4))
+    # Only the webcam's box: its flat colours survive the encoder, the map around it doesn't quite.
+    def webcam(f): return [v for y in range(212, 340) for v in f[(y * 640 + 442) * 3:(y * 640 + 621) * 3]]
+    a, same, b = (webcam(next(f for t, f in fs if t > at)) for at in (0.9, 1.8, 3.3))
+    def apart(p, q): return sum(abs(x - y) for x, y in zip(p, q)) / len(p)
+    c.that(apart(a, b) < apart(a, same) + 0.3, f"a webcam picture without a face stays the same: {apart(a, b):.2f} of 255 different, and {apart(a, same):.2f} without the filters")
+
+
+def is_map(f):
+    """Some part of a frame still shows the test map: its blue is always 40, and its red or green isn't dark."""
+    return sum(1 for i in range(0, len(f), 3) if 25 < f[i + 2] < 58 and f[i] > 70 and f[i + 1] > 70) > 40
+
+
+def face(c, port):
+    """Only the webcam, while recording. When it goes away or is hidden, the screen must not come out from behind it."""
+    path = record(c, "--camera", "rounded", "--look", look(c, effects={"zoom": False}, privacy={"screen": False, "camera": True}),
+                  "--script", script(c, "1 face on", "2.6 private on", "3.6 private off", "4.6 camera off", "5.6 camera on", "7 face off"), seconds=8.8)
+    fs = shown(path)
+    def cam(f): return sum(1 for i in range(0, len(f), 3) if max(f[i], f[i + 2]) > 200 and min(f[i], f[i + 2]) < 60 and f[i + 1] < 70) / (64 * 36)
+    def when(a, b): return [f for t, f in fs if a <= t < b]
+    c.that(min(cam(f) for f in when(2, 2.5)) > 0.97, f"the webcam fills {min(cam(f) for f in when(2, 2.5)) * 100:.0f}% of the picture")
+    out = [t for t, f in fs if 2 < t < 6.9 and is_map(f)]
+    c.that(not out, f"{len(out)} pictures of the screen while only the webcam is shown")
+    cards = len([1 for f in when(2.9, 3.5) if is_card(f)]), len([1 for f in when(4.9, 5.5) if is_card(f)])
+    c.that(min(cards) > 14, f"a pause screen while privacy mode hides the webcam, and while it is off: {cards[0]} and {cards[1]} pictures")
+    c.that(all(is_map(f) for f in when(8.2, 8.7)) and cam(fs[-1][1]) < 0.2, "the screen comes back when it is asked for")
+    small = [cam(f) for f in when(0.9, 2.1)]
+    c.that(max(b - a for a, b in zip(small, small[1:])) < 0.35, "the webcam grows, without a jump")
 
 
 def late(c, port):
@@ -610,6 +749,13 @@ CASES = {
     "layouts": lambda c: layouts(c, 0),
     "late-gpu": lambda c: late(c, 0),
     "webcam-aside": lambda c: aside(c, 0),
+    "backgrounds": lambda c: rooms(c, 0),
+    "nobody": lambda c: nobody(c, 0),
+    "filters-light": lambda c: filters(c, "light", 0),
+    "filters-dark": lambda c: filters(c, "dark", 0),
+    "filters-tilted": lambda c: filters(c, "dark", 18),
+    "faceless": lambda c: faceless(c, 0),
+    "only-camera": lambda c: face(c, 0),
     "delay": lambda c: delay(c, 19363),
     "delay-sound": lambda c: delay_sound(c, 19364),
     "delay-twice": lambda c: delay_twice(c, 19365),

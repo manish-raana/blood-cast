@@ -41,6 +41,10 @@ pub struct Snapshot {
     render_ms: f32 = 0.0
     encode_ms: f32 = 0.0
     memory_mb: f32 = 0.0
+    /// Finding the person in the webcam picture.
+    cutout: i32 = 0i32
+    /// How many faces the touch-up has found.
+    faces: i32 = 0i32
 }
 
 /// How the picture looks, in the C struct's order.
@@ -60,6 +64,16 @@ pub struct Style {
     cam_mirror: i32 = 1i32
     cam_border: f32 = 0.0
     cam_shadow: f32 = 0.0
+    cam_back: i32 = 0i32
+    cam_a: u32 = 0u32
+    cam_b: u32 = 0u32
+    cam_frame: f32 = 0.0
+    frame_a: u32 = 0u32
+    frame_b: u32 = 0u32
+    cam_skin: f32 = 0.0
+    cam_glow: f32 = 0.0
+    cam_eyes: f32 = 0.0
+    cam_look: i32 = 0i32
     keys: i32 = 0i32
     keys_size: f32 = 1.0
 }
@@ -85,7 +99,7 @@ pub extern service Native {
     fn system_audio(on: i32) = "bc_system_audio"
     fn motion(c: motion.Config) = "bc_motion"
     fn style(s: Style) = "bc_style"
-    fn picture(path: [u8]) -> i32 = "bc_picture"
+    fn picture(place: i32, path: [u8]) -> i32 = "bc_picture"
     fn privacy(on: i32, screen: i32, camera: i32, sound: i32, text: [u8]) = "bc_privacy"
     fn discard() = "bc_discard"
     fn protect(ids: [u8]) = "bc_protect"

@@ -81,6 +81,9 @@ typedef struct BcSnapshot {
     float    render_ms;        /* one composed picture, waiting for the GPU included */
     float    encode_ms;        /* from handing a picture to the encoder until its packet is back */
     float    memory_mb;        /* what Activity Monitor calls memory */
+    int32_t  cutout;           /* finding the person in the webcam picture: BC_OFF, BC_STARTING, BC_ON or BC_FAILED.
+                                  Until it is on, all of the webcam picture is blurred */
+    int32_t  faces;            /* how many faces the touch-up has found */
 } BcSnapshot;
 
 enum { BC_REC_OFF = 0, BC_REC_ON = 1, BC_REC_SAVED = 2, BC_REC_FAILED = 3 };
@@ -96,6 +99,13 @@ typedef struct BcStyle {
     int32_t  ripple, highlight, spotlight;
     int32_t  cam_mirror;
     float    cam_border, cam_shadow;
+    int32_t  cam_back;         /* behind the person: 0 what is there, 1 a little blurred, 2 blurred, 3 cam_a to cam_b, 4 the picture from bc_picture */
+    uint32_t cam_a, cam_b;
+    float    cam_frame;        /* width of the coloured frame, as a share of the picture's height */
+    uint32_t frame_a, frame_b;
+    /* Touching up faces, each 0 to 1: smoother skin, more light, clearer eyes. */
+    float    cam_skin, cam_glow, cam_eyes;
+    int32_t  cam_look;         /* the webcam's colours: 0 as they are, 1 warm, 2 rosy, 3 fresh, 4 film, 5 black and white */
     int32_t  keys;             /* show shortcuts */
     float    keys_size;
 } BcStyle;
@@ -126,8 +136,9 @@ void     bc_system_audio(int32_t on);
 /* What the director in `motion/` is told about zoom, layout and webcam. Changes glide in. */
 void     bc_motion(const motion_Config *c);
 void     bc_style(const BcStyle *s);
-/* The background picture: a file, or empty for the desktop picture. Returns 0 if it can't be read. */
-int32_t  bc_picture(const uint8_t *path, size_t len);
+/* A background picture: a file, or empty for the desktop picture. `place` is 0 behind the screen and 1
+ * behind the person in the webcam picture. Returns 0 if it can't be read. */
+int32_t  bc_picture(int32_t place, const uint8_t *path, size_t len);
 /* What to leave out while on. The microphone has its own switch. `text` is shown instead of the screen. */
 void     bc_privacy(int32_t on, int32_t hide_screen, int32_t hide_camera, int32_t mute_sound, const uint8_t *text, size_t len);
 /* Throws away everything that `bc_publish`'s delay still holds. The privacy card and silence of the

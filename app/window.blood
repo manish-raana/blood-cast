@@ -8,6 +8,7 @@ pub enum Win { Main, Floating }
 const PRIVACY_KEY: u32 = 1u32
 const LOCK_KEY: u32 = 2u32
 const MARK_KEY: u32 = 3u32
+const FACE_KEY: u32 = 4u32
 /// Seconds between readings of the engine's numbers when nothing else happens.
 const READING: f64 = 0.1
 
@@ -68,6 +69,7 @@ pub fn run_app() needs { Native, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, 
         v.key(.Hotkey { id: PRIVACY_KEY }, ui.Mods {}, .Private)
         v.key(.Hotkey { id: LOCK_KEY }, ui.Mods {}, .Lock)
         v.key(.Hotkey { id: MARK_KEY }, ui.Mods {}, .Mark)
+        v.key(.Hotkey { id: FACE_KEY }, ui.Mods {}, .Face)
     }, update) {
         Native.wake_clear()
         let out: Vec<Msg> = []
@@ -157,14 +159,15 @@ priv fn register(mut r: ui.app.Runner<Win, Msg>, s: cast.Shortcut) -> bool needs
     ok
 }
 
-/// Holding the view and setting a marker, from any app.
+/// Holding the view, setting a marker and showing only the webcam, from any app.
 pub const LOCK: cast.Shortcut = cast.Shortcut { key: "L" }
 pub const MARK: cast.Shortcut = cast.Shortcut { key: "M" }
+pub const FACE: cast.Shortcut = cast.Shortcut { key: "C" }
 /// Returns those that macOS refused.
 priv fn extra_keys(mut r: ui.app.Runner<Win, Msg>, on: bool) -> Vec<cast.Shortcut> needs { ui.WindowHost } {
     let refused: Vec<cast.Shortcut> = []
     let _ = r.with_window(.Main) { mut w =>
-        for (id, s) in [(LOCK_KEY, LOCK), (MARK_KEY, MARK)] {
+        for (id, s) in [(LOCK_KEY, LOCK), (MARK_KEY, MARK), (FACE_KEY, FACE)] {
             let _ = w.unregister_hotkey(id)
             if on { if s.code() is .Some(code) { if !w.register_hotkey(id, code, mods_of(s)) { refused.push(s.clone()) } } }
         }
@@ -172,18 +175,24 @@ priv fn extra_keys(mut r: ui.app.Runner<Win, Msg>, on: bool) -> Vec<cast.Shortcu
     refused
 }
 
+priv fn picked_picture() -> Option<str> needs { ui.desktop.Host } {
+    let files = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { prompt: .Some("Use Picture"), allowed_extensions: ["png", "jpg", "jpeg", "heic", "webp", "tiff"] })? } catch { _ => .None }
+    if files is .Some(f) && f.len() > 0 { .Some(f[0].clone()) } else { .None }
+}
+
 /// Does one thing outside the app, and reports back in `out` when it matters.
 priv fn carry_out(a: App, move d: Do, mut out: Vec<Msg>, mut held: Vec<Held>) needs { Native, std.sys.Env, std.sys.Fs, ui.desktop.Host, ui.desktop.CredentialHost } {
     match move d {
         .Canvas => { let p = a.plan(); let (w, h) = size_of(p, a.settings.effects); Native.canvas(w, h, p.fps) }
         .Share => Native.source(a.source.kind, a.source.id)
-        .Camera => { Native.camera(std.bytes.of_str(if a.settings.camera_on { a.settings.camera } else { "" })); Native.motion(motion_of(a.settings, a.locked)) }
+        .Camera => { Native.camera(std.bytes.of_str(if a.settings.camera_on { a.settings.camera } else { "" })); Native.motion(motion_of(a.settings, a.locked, a.facing)) }
         .Mic => Native.mic(std.bytes.of_str(if a.settings.mic_on { a.settings.mic } else { "" }))
         .Mute => Native.mic_muted(flag(a.muted || (a.hidden && a.settings.private_mic_off)))
         .ComputerSound => Native.system_audio(flag(a.settings.computer_sound))
-        .Motion => Native.motion(motion_of(a.settings, a.locked))
+        .Motion => Native.motion(motion_of(a.settings, a.locked, a.facing))
         .Style => Native.style(style_of(a.settings, a.access))
-        .Picture => if Native.picture(std.bytes.of_str(if a.settings.effects.background == .Picture { a.settings.effects.picture } else { "" })) == 0i32 { out.push(.BadPicture) }
+        .Picture => if Native.picture(0i32, std.bytes.of_str(if a.settings.effects.background == .Picture { a.settings.effects.picture } else { "" })) == 0i32 { out.push(.BadPicture) }
+        .RoomPicture => if Native.picture(1i32, std.bytes.of_str(a.settings.effects.room_picture)) == 0i32 { out.push(.BadRoom) }
         .Privacy => { let p = a.settings.privacy; Native.privacy(flag(a.hidden), flag(p.screen), flag(p.camera), flag(p.sound), std.bytes.of_str(p.text)) }
         .Discard => Native.discard()
         .Protect => Native.protect(protected_ids(a.settings))
@@ -201,10 +210,8 @@ priv fn carry_out(a: App, move d: Do, mut out: Vec<Msg>, mut held: Vec<Held>) ne
             Native.reveal(path)
         }
         .CameraEffects => Native.camera_effects()
-        .PickPicture => {
-            let files = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { prompt: .Some("Use Picture"), allowed_extensions: ["png", "jpg", "jpeg", "heic", "webp", "tiff"] })? } catch { _ => .None }
-            if files is .Some(f) && f.len() > 0 { out.push(.PictureFile { path: f[0].clone() }) }
-        }
+        .PickPicture => if picked_picture() is .Some(path) { out.push(.PictureFile { path }) }
+        .PickRoom => if picked_picture() is .Some(path) { out.push(.RoomFile { path }) }
         .PickFolder => {
             let files = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { prompt: .Some("Use Folder"), can_choose_files: false, can_choose_directories: true })? } catch { _ => .None }
             if files is .Some(f) && f.len() > 0 { out.push(.RecordingOptions { to: cast.Recording { folder: f[0].clone(), ..a.settings.recording.clone() } }) }
