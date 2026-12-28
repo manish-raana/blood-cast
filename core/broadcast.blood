@@ -1,0 +1,84 @@
+/// One broadcast to one or more destinations at the same time.
+///
+/// Each destination has its own connection and its own `Stream`, so one that is slow, lost or turned
+/// away changes nothing for the others. The broadcast is on as long as any of them is.
+namespace cast
+
+/// How many destinations one broadcast can go to.
+pub const MAX_PLACES: u64 = 4
+
+/// One destination of a running broadcast.
+@derive(Eq, Show)
+pub struct Place {
+    /// The destination's id.
+    id: str = ""
+    title: str = ""
+    platform: Platform = .Custom
+    stream: Stream = Stream {}
+    monitor: Monitor = Monitor {}
+}
+
+@derive(Eq, Show)
+pub struct Broadcast {
+    places: Vec<Place> = []
+    /// What is encoded, once for everyone. It stays the same from start to end.
+    plan: Option<Plan> = .None
+    /// When the first viewers anywhere got a picture.
+    started: f64 = 0.0
+}
+
+/// Gets ready to go live to `to`. Nothing connects before each place's `Event.Start`.
+pub fn broadcast_to(to: [Destination], plan: Plan, delay: f64) -> Broadcast {
+    Broadcast { places: [Place { id: d.id.clone(), title: d.title(), platform: d.platform, stream: Stream { delay } } for d in to], plan: .Some(plan) }
+}
+
+pub fn Broadcast.step(mut b: Broadcast, place: u64, e: Event, now: f64) -> Option<Order> {
+    if place >= b.places.len() { return .None }
+    let order = b.places[place].stream.step(e, now)
+    if b.started == 0.0 && b.places[place].stream.is_live() { b.started = now }
+    order
+}
+
+pub fn Broadcast.is_busy(b: Broadcast) -> bool { b.places.any({ p => p.stream.is_busy() }) }
+pub fn Broadcast.is_live(b: Broadcast) -> bool { b.places.any({ p => p.stream.is_live() }) }
+/// Nobody sees anything, but somebody will again if a retry works.
+pub fn Broadcast.is_retrying(b: Broadcast) -> bool { !b.is_live() && b.places.any({ p => p.stream.is_retrying() }) }
+pub fn Broadcast.live_count(b: Broadcast) -> u64 {
+    let n: u64 = 0
+    for p in b.places { if p.stream.is_live() { n += 1 } }
+    n
+}
+
+/// The place that says most about the whole: a live one, or else one that is connecting, retrying or
+/// failed, in this order.
+pub fn Broadcast.lead(b: Broadcast) -> Option<Place> {
+    for p in b.places { if p.stream.is_live() { return .Some(p.clone()) } }
+    for p in b.places { if p.stream.phase is .Connecting { .. } { return .Some(p.clone()) } }
+    for p in b.places { if p.stream.is_retrying() { return .Some(p.clone()) } }
+    for p in b.places { if p.stream.phase is .Failed { .. } { return .Some(p.clone()) } }
+    .None
+}
+pub fn Broadcast.phase(b: Broadcast) -> Phase { if b.lead() is .Some(p) { p.stream.phase } else { .Idle } }
+
+/// Seconds since the first viewers got a picture.
+pub fn Broadcast.elapsed(b: Broadcast, now: f64) -> f64 {
+    if b.started > 0.0 && b.is_busy() { std.num.max(now - b.started, 0.0) } else { 0.0 }
+}
+
+/// The worst health among the places that are live.
+pub fn Broadcast.health(b: Broadcast) -> Health {
+    let kbps = if b.plan is .Some(p) { p.video_kbps } else { 1i32 }
+    let worst: Health = .Good
+    for p in b.places {
+        if !p.stream.is_live() { continue }
+        match p.monitor.health(kbps) { .Poor => return .Poor, .Fair => worst = .Fair, .Good => {} }
+    }
+    worst
+}
+
+/// `X`, `X and YouTube` or `X, YouTube and Twitch`.
+pub fn list_of(names: [str]) -> str {
+    let out = ""
+    for i in 0..names.len() { out = if i == 0 { names[i].clone() } else if i + 1 == names.len() { "$out and ${names[i]}" } else { "$out, ${names[i]}" } }
+    out
+}

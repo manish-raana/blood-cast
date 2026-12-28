@@ -9,6 +9,15 @@ All streams are H.264 High, constant bitrate, with AAC-LC stereo at 48 kHz and 1
 | YouTube, Custom | 9000 | 6000 | 4000 | 2 s |
 | Twitch | 6000 | 4500 | 3000 | 2 s |
 
+## Several at once
+
+The picture is encoded once and sent to every destination, up to four. So all of them get the lowest bitrate and the shortest time
+between keyframes of the services that are ticked: with Twitch among them, 6000 Kbps and 2 seconds at 1080p30. The upload has to carry it
+once for each. Whether X is happy with a keyframe every 2 seconds instead of 3 hasn't been tried.
+
+Services have their own rules about streaming elsewhere at the same time, and some accounts have contracts that forbid it. BloodCast
+can't know them.
+
 ## Where the numbers come from
 
 - **YouTube**, first-hand: [Choose live encoder settings](https://support.google.com/youtube/answer/2853702?hl=en).

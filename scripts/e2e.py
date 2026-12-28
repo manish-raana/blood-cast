@@ -11,10 +11,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.environ.get("BLOODCAST", os.path.join(ROOT, "build", "bloodcast-dev"))
 KEY = "local-test-key"
 DIR = tempfile.mkdtemp(prefix="bloodcast-e2e-")
+SERVERS = []
 
 
 def serve(port, out, key=KEY):
     p = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-y", "-listen", "1", "-f", "flv", "-i", f"rtmp://127.0.0.1:{port}/live/{key}", "-c", "copy", out], stderr=subprocess.PIPE, text=True)
+    SERVERS.append(p)
     time.sleep(0.6)
     return p
 
@@ -22,6 +24,15 @@ def serve(port, out, key=KEY):
 def stream(port, *args):
     p = subprocess.Popen([APP, "stream", f"rtmp://127.0.0.1:{port}/live", *args], stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "BLOODCAST_TEST_CAMERA": "1"})
     p.stdin.write(KEY + "\n")
+    p.stdin.close()
+    p.stdin = None
+    return p
+
+
+def streams(ports, *args):
+    """One stream to several servers. Each has its own key."""
+    p = subprocess.Popen([APP, "stream", ",".join(f"rtmp://127.0.0.1:{n}/live" for n in ports), *args], stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "BLOODCAST_TEST_CAMERA": "1"})
+    p.stdin.write("".join(f"{KEY}-{i + 1}\n" for i in range(len(ports))))
     p.stdin.close()
     p.stdin = None
     return p
@@ -466,6 +477,99 @@ def delay_reconnect(c, port):
     c.lines += ["       " + l for l in said.splitlines() if "Phase" in l]
 
 
+def steady(c, name, path, complaints="", fps=30):
+    """A stream that nothing disturbed: no gap in picture or sound, and nothing a player can't decode."""
+    v, a = packets(path), packets(path, "a")
+    dv, da = ([y[0] - x[0] for x, y in zip(p, p[1:])] for p in (v, a))
+    bad = subprocess.run(["ffmpeg", "-v", "warning", "-i", path, "-f", "null", "-"], capture_output=True, text=True).stderr.strip()
+    c.that(v[0][2] and max(dv) < 2.5 / fps and max(da) < 0.023, f"{name}: {len(v)} pictures and {len(a)} packets of sound without a gap (at most {max(dv) * 1000:.0f} and {max(da) * 1000:.0f} ms)")
+    c.that(not bad and not complaints, f"{name}: it decodes without a complaint" if not bad and not complaints else f"{name}: {(bad or complaints)[:300]}")
+
+
+def several(c, port):
+    """Three servers, one of which dies and comes back. The other two must not notice."""
+    out = [f"{DIR}/{c.name}-{i}.flv" for i in (1, 2, 3)]
+    ports = [port, port + 1, port + 2]
+    servers = [serve(p, o, f"{KEY}-{i + 1}") for i, (p, o) in enumerate(zip(ports, out))]
+    app = streams(ports, "--seconds", "20", "--quality", "720p30", "--platform", "x,youtube,twitch")
+    time.sleep(8.5)
+    servers[1].send_signal(signal.SIGKILL); servers[1].wait()
+    time.sleep(1.5)
+    again = f"{DIR}/{c.name}-2b.flv"
+    servers[1] = serve(ports[1], again, f"{KEY}-2")
+    said = app.communicate(timeout=60)[1]
+    left = [end_of(s) for s in servers]
+    c.that(app.returncode == 0 and KEY not in said, "the app finished cleanly and never printed a key")
+    count = [sum(1 for l in said.splitlines() if l.startswith(f"#{i} ") and "Phase.Live" in l) for i in (1, 2, 3)]
+    c.that(count == [1, 2, 1], f"they went live {count} times: only the lost one connected again")
+    steady(c, "first", out[0], left[0]); steady(c, "third", out[2], left[2]); steady(c, "second, new connection", again, left[1])
+    a, b, d = ({h for _, h in hashes(p)} for p in (out[0], out[2], again))
+    c.that(len(a & b) >= min(len(a), len(b)) - 15 and len(d & a) >= len(d) - 3, f"one encoder for all: {len(a & b)} of {len(a)} pictures are the same in the first and third, {len(d & a)} of {len(d)} in the second")
+    p = packets(out[0])
+    rate = sum(x[1] for x in p[1:]) * 8 / (p[-1][0] - p[0][0]) / 1000
+    c.that(3000 * 0.85 < rate < 3000 * 1.1, f"{rate:.0f} Kbps, which is what Twitch, the most limited of them, takes")
+    keys = [t for t, _, k in p if k]
+    c.that(max(y - x for x, y in zip(keys, keys[1:])) < 2.05, "a keyframe at least every 2 s")
+
+
+def several_refused(c, port):
+    """Nobody listens at the second address."""
+    out = f"{DIR}/{c.name}.flv"
+    server = serve(port, out, f"{KEY}-1")
+    app = streams([port, port + 1], "--seconds", "8", "--quality", "720p30")
+    said = app.communicate(timeout=60)[1]
+    left = end_of(server)
+    c.that(app.returncode == 0 and any(l.startswith("#2") and "Failed" in l for l in said.splitlines()), "the second failed at once, and the stream went on")
+    steady(c, "first", out, left)
+
+
+def several_slow(c, port):
+    """The second server stops reading for five seconds, as on a network that is far too slow."""
+    out = [f"{DIR}/{c.name}-{i}.flv" for i in (1, 2)]
+    servers = [serve(port + i, o, f"{KEY}-{i + 1}") for i, o in enumerate(out)]
+    app = streams([port, port + 1], "--seconds", "20", "--quality", "1080p30")
+    time.sleep(6)
+    servers[1].send_signal(signal.SIGSTOP)
+    time.sleep(5)
+    servers[1].send_signal(signal.SIGCONT)
+    said = app.communicate(timeout=60)[1]
+    left = [end_of(s) for s in servers]
+    steady(c, "first", out[0], left[0])
+    lost = {i: max(int(l.split(" dropped ")[1].split()[0]) for l in said.splitlines() if l.startswith(f"#{i} ") and " dropped " in l) for i in (1, 2)}
+    c.that(lost[1] <= 3 and lost[2] > 20, f"{lost[2]} pictures were skipped for the slow one and {lost[1]} for the other")
+    c.that(sum("Phase.Live" in l for l in said.splitlines()) == 2, "neither connection was given up")
+    bad = subprocess.run(["ffmpeg", "-v", "warning", "-i", out[1], "-f", "null", "-"], capture_output=True, text=True).stderr.strip()
+    v = packets(out[1])
+    c.that(not bad and v[-1][0] - v[0][0] > 17, f"what the slow one got decodes, and goes on to the end" if not bad else f"complaints: {bad[:300]}")
+
+
+def several_delay(c, port):
+    """Two servers, a delay of three seconds, and privacy mode. The second connection dies while the
+    cards go out and comes back. What was discarded must reach neither."""
+    hold, mp4 = 3, f"{DIR}/{c.name}.mp4"
+    out = [f"{DIR}/{c.name}-{i}.flv" for i in (1, 2)]
+    servers = [serve(port + i, o, f"{KEY}-{i + 1}") for i, o in enumerate(out)]
+    app = streams([port, port + 1], "--seconds", "22", "--quality", "720p30", "--record", mp4, "--look", look(c, effects={"zoom": False}, privacy={"delay": hold}), "--private", "9,11")
+    # Later than a wrong key would show, and while the cards go out.
+    time.sleep(11)
+    servers[1].send_signal(signal.SIGKILL); servers[1].wait()
+    again = f"{DIR}/{c.name}-2b.flv"
+    servers[1] = serve(port + 1, again, f"{KEY}-2")
+    said = app.communicate(timeout=60)[1]
+    left = [end_of(s) for s in servers]
+    c.that(app.returncode == 0 and sum(l.startswith("#2") and "Phase.Live" in l for l in said.splitlines()) == 2, "the second came back by itself")
+    whole(c, out[0], left[0], hold)
+    steady(c, "second, new connection", again, left[1])
+    rec = shown(mp4)
+    press = next(t for t, f in rec if is_card(f)) + packets(mp4)[0][0]
+    for name, path in (("first", out[0]), ("second", out[1]), ("second, new connection", again)):
+        made = [t for _, t in made_at(path, mp4)]
+        c.that(len(made) > 60 and not [t for t in made if press - hold < t < press], f"{name}: none of its {len(made)} pictures of the screen are from the {hold} s before privacy mode")
+    a = made_at(out[0], mp4)
+    b = made_at(again, mp4)
+    c.that(a and b and len({t for _, t in a} & {t for _, t in b}) > 60, "and both see the same pictures afterwards")
+
+
 def protected(c, port):
     """Records this Mac's own display twice while a cyan test window opens. Only on request: it needs
     screen recording permission and shows that window for a few seconds. The recordings are deleted."""
@@ -510,6 +614,10 @@ CASES = {
     "delay-sound": lambda c: delay_sound(c, 19364),
     "delay-twice": lambda c: delay_twice(c, 19365),
     "delay-reconnect": lambda c: delay_reconnect(c, 19366),
+    "several": lambda c: several(c, 19370),
+    "several-refused": lambda c: several_refused(c, 19373),
+    "several-slow": lambda c: several_slow(c, 19375),
+    "several-delay": lambda c: several_delay(c, 19377),
     "protected": lambda c: protected(c, 0),
 }
 
@@ -525,6 +633,9 @@ def main():
     threads = [threading.Thread(target=go, args=(c,)) for c in checks]
     for t in threads: t.start()
     for t in threads: t.join()
+    # One that never got its stream would keep its port, and the next run would talk to it.
+    for s in SERVERS:
+        if s.poll() is None: s.kill()
     for c in checks: print(("PASS " if c.ok else "FAIL ") + c.name); print("\n".join(c.lines))
     print(f"Recordings: {DIR}")
     sys.exit(0 if all(c.ok for c in checks) else 1)

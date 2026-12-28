@@ -26,10 +26,10 @@ enum { BC_SOURCE_NONE = 0, BC_SOURCE_DISPLAY = 1, BC_SOURCE_WINDOW = 2, BC_SOURC
 /* capture_state, camera_state, mic_state */
 enum { BC_OFF = 0, BC_STARTING = 1, BC_ON = 2, BC_LOST = 3, BC_FAILED = 4, BC_DENIED = 5, BC_AWAY = 6 };
 
-/* link_state */
+/* BcLink.state */
 enum { BC_LINK_IDLE = 0, BC_LINK_CONNECTING = 1, BC_LINK_PUBLISHING = 2, BC_LINK_FAILED = 3 };
 
-/* link_error */
+/* BcLink.error */
 enum { BC_ERR_NONE = 0, BC_ERR_UNREACHABLE = 1, BC_ERR_TIMEOUT = 2, BC_ERR_REFUSED = 3,
        BC_ERR_DROPPED = 4, BC_ERR_ENCODER = 5, BC_ERR_TLS = 6, BC_ERR_ADDRESS = 7 };
 
@@ -44,21 +44,29 @@ enum { BC_PERM_UNASKED = 0, BC_PERM_GRANTED = 1, BC_PERM_REFUSED = 2 };
 enum { BC_ACT_NONE = 0, BC_ACT_START = 1, BC_ACT_STOP = 2, BC_ACT_MIC = 3, BC_ACT_CAMERA = 4,
        BC_ACT_PRIVACY = 5, BC_ACT_SHOW = 6, BC_ACT_QUIT = 7, BC_ACT_RECORD = 8, BC_ACT_LOCK = 9, BC_ACT_MARK = 10 };
 
-typedef struct BcSnapshot {
+/* How many destinations can be sent to at once. Each has a slot from 0 on. */
+enum { BC_SLOTS = 4 };
+
+/* One destination's connection. */
+typedef struct BcLink {
     uint64_t bytes_out;        /* bytes the socket accepted since this publish began */
     uint64_t frames_sent;      /* encoded frames handed to the connection, after any delay */
-    uint64_t frames_dropped;   /* frames skipped for congestion, or lost to a late timer or the encoder */
+    uint64_t frames_dropped;   /* frames skipped because this connection couldn't keep up */
     uint64_t queue_bytes;      /* bytes waiting to be sent */
+    int32_t  state;            /* BC_LINK_* */
+    int32_t  error;            /* BC_ERR_* */
+    uint32_t attempt;          /* the number bc_publish returned */
+    uint32_t bitrate_kbps;     /* bytes accepted by the socket during the last second */
+    uint32_t stalled_ms;       /* how long the socket has accepted nothing while data waits */
+} BcLink;
+
+typedef struct BcSnapshot {
+    uint64_t frames_dropped;   /* frames that reached no destination: a late timer, or the encoder */
     int32_t  capture_state;
     int32_t  source_w;         /* pixels, before scaling */
     int32_t  source_h;
     int32_t  camera_state;
     int32_t  mic_state;
-    int32_t  link_state;
-    int32_t  link_error;
-    uint32_t link_attempt;     /* the number bc_publish returned */
-    uint32_t bitrate_kbps;     /* bytes accepted by the socket during the last second */
-    uint32_t stalled_ms;       /* how long the socket has accepted nothing while data waits */
     uint32_t sources_rev;
     uint32_t devices_rev;
     float    mic_level;        /* 0 to 1, already 0 when muted */
@@ -95,6 +103,7 @@ typedef struct BcStyle {
 int32_t  bc_wake_fd(void);
 void     bc_wake_clear(void);
 void     bc_snapshot(BcSnapshot *out);
+void     bc_link(int32_t slot, BcLink *out);
 
 int32_t  bc_permission(int32_t what);
 void     bc_permission_ask(int32_t what);
@@ -128,12 +137,13 @@ void     bc_discard(void);
 void     bc_protect(const uint8_t *ids, size_t len);
 uint64_t bc_preview_take(void);
 
-/* Starts one connection attempt and returns its number. The key is used once and never stored or logged.
- * With `delay` everything is sent that many seconds late, and what is still held when the connection
- * ends is discarded. */
-uint32_t bc_publish(const uint8_t *url, size_t url_len, const uint8_t *key, size_t key_len,
+/* Starts one connection attempt for a slot and returns its number. The key is used once and never stored
+ * or logged. Everything is encoded once, so all slots in use must be given the same bitrates, keyframe
+ * interval and delay. With `delay` everything is sent that many seconds late, and what is still held
+ * when the last connection ends is discarded. */
+uint32_t bc_publish(int32_t slot, const uint8_t *url, size_t url_len, const uint8_t *key, size_t key_len,
                     int32_t video_kbps, int32_t audio_kbps, int32_t keyframe_seconds, double delay);
-void     bc_unpublish(void);
+void     bc_unpublish(int32_t slot);
 
 /* Records to `path` (.mp4 or .mov). A path like "folder/.mp4" gets a name with the date, and an empty
  * folder is Movies/BloodCast. It shares the stream's encoder: while a stream is on, the stream's

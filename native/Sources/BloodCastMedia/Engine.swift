@@ -13,12 +13,13 @@ final class Engine: @unchecked Sendable {
     let queue = DispatchQueue(label: "bloodcast.engine", qos: .userInteractive)
     let shortcuts = Shortcuts()
     private let snap = Locked(BcSnapshot())
-    private let screen: ScreenCapture, camera: Camera, sound = Sound(), publisher = Publisher(), cursor = CursorWatch()
+    private let screen: ScreenCapture, camera: Camera, sound = Sound(), cursor = CursorWatch()
     private let preview = Locked<(next: CVPixelBuffer?, lent: [CVPixelBuffer])>((nil, []))
-    /// Which packets go to the connection: none, or those from the first keyframe after `ready`.
-    private let air = Locked<(ready: Bool, from: Double?)>((false, nil))
+    /// One for each slot. They share everything up to the encoder.
+    private let outlets = (0..<Int(BC_SLOTS)).map { _ in Outlet() }
+    private var onAir: Bool { outlets.contains(where: \.isOpen) }
     private let recording = Locked<Recorder?>(nil)
-    /// With the privacy delay on, packets for the connection go through this. A recording isn't delayed.
+    /// With the privacy delay on, packets for the destinations go through this. A recording isn't delayed.
     private let line = Locked<DelayLine?>(nil)
     /// The newest recording's path.
     let recorded = Locked("")
@@ -45,16 +46,16 @@ final class Engine: @unchecked Sendable {
     }
     private var timer: DispatchSourceTimer?
     private var clockStart = 0.0, tickNumber: Int64 = -1
-    private var encoder: VideoEncoder?, job: Publisher.Job?, keyframes = 2, first = true, inEncoder = 0
+    private var encoder: VideoEncoder?, streamRate = (video: 0, sound: 0), keyframes = 2, first = true, inEncoder = 0
     /// The first picture after the encoder starts or changes its bitrate goes through it alone. While
     /// VideoToolbox sets up that picture's format, its service asks this process something, and a
     /// second picture at that moment leaves both waiting for each other for good.
     private var alone = false, newRate: Int?
-    /// How long this connection is held back, and the encoder that will draw the privacy card over
+    /// How long the stream is held back, and the encoder that will draw the privacy card over
     /// discarded seconds. It is set up before anything else is encoded: `cold` until its first
     /// picture is on the way, `warming` until that is back. Until then nothing goes to the other one.
     private var delay = 0.0, cold: VideoEncoder?, warming = false, cover: VideoEncoder?
-    private var needsKey = false, held = false, rate = (video: 0, sound: 0)
+    private var needsKey = false, rate = (video: 0, sound: 0)
     private var tally = Tally()
     private var watchers: [NSObjectProtocol] = []
     private var nap: DispatchWorkItem?
@@ -96,9 +97,9 @@ final class Engine: @unchecked Sendable {
             guard let self else { return }
             self.recording.now?.add(b, at: t, cookie: cookie)
             if let line = self.line.now { line.add(b, at: t); return }
-            if let from = self.air.now.from, t >= from - 0.0005 { self.publisher.send(.sound(b, t), bytes: Int(b.byteLength)) }
+            for o in self.outlets { o.sound(b, at: t) }
         }
-        publisher.onState = { [weak self] n, st, why in self?.queue.async { self?.linked(n, st, why) } }
+        for o in outlets { o.onState = { [weak self] o, n, st, why in self?.queue.async { self?.linked(o, n, st, why) } } }
         watch()
         // Only for tests of the window: "X,Y" clicks there again and again, without the real pointer.
         if let p = ProcessInfo.processInfo.environment["BLOODCAST_TEST_POINTER"]?.split(separator: ",").compactMap({ Double($0) }), p.count == 2 {
@@ -117,18 +118,12 @@ final class Engine: @unchecked Sendable {
 
     var snapshot: BcSnapshot {
         var s = snap.now
-        let r = publisher.report
-        if s.link_state == 2 {
-            s.bytes_out = r.bytes
-            s.queue_bytes = UInt64(r.queued)
-            s.bitrate_kbps = UInt32(r.perSecond * 8 / 1000)
-            s.stalled_ms = r.queued > 0 ? UInt32(max(hostNow() - r.progress, 0) * 1000) : 0
-        }
         if let r = recording.now { s.record_seconds = UInt32(r.seconds) }
         s.sources_rev = Sources.shared.rev
         s.devices_rev = Devices.shared.rev
         return s
     }
+    func link(_ slot: Int) -> BcLink { outlets.indices.contains(slot) ? outlets[slot].link : BcLink() }
 
     // MARK: What to show
 
@@ -387,57 +382,65 @@ final class Engine: @unchecked Sendable {
 
     // MARK: Publishing
 
-    func publish(url: String, key: String, videoKbps: Int, soundKbps: Int, keyframeSeconds: Int, delay: Double) -> UInt32 {
+    func publish(_ slot: Int, url: String, key: String, videoKbps: Int, soundKbps: Int, keyframeSeconds: Int, delay: Double) -> UInt32 {
         queue.sync {
+            guard outlets.indices.contains(slot) else { return 0 }
             art.warmUp()
-            offAir()
-            let j = Publisher.Job(url: url, key: key, w: canvas.w, h: canvas.h, fps: canvas.fps, videoKbps: videoKbps, soundKbps: soundKbps)
-            // Only what the encoder needs is kept; the key goes with the attempt.
-            job = .init(url: "", key: "", w: j.w, h: j.h, fps: j.fps, videoKbps: videoKbps, soundKbps: soundKbps)
+            let o = outlets[slot]
+            leave(o)
+            if !outlets.contains(where: \.isOn) { snap.with { $0.frames_dropped = 0 } }
+            streamRate = (videoKbps, soundKbps)
             keyframes = keyframeSeconds
             self.delay = delay
-            let n = publisher.start(j)
-            change { $0.link_state = 1; $0.link_error = 0; $0.link_attempt = n; $0.frames_sent = 0; $0.frames_dropped = 0; $0.bytes_out = 0; $0.bitrate_kbps = 0; $0.queue_bytes = 0; $0.stalled_ms = 0 }
+            let n = o.start(.init(url: url, key: key, w: canvas.w, h: canvas.h, fps: canvas.fps, videoKbps: videoKbps, soundKbps: soundKbps))
+            Wake.shared.poke()
             return n
         }
     }
-    func unpublish() {
+    func unpublish(_ slot: Int) {
         queue.sync {
-            job = nil
-            offAir()
-            publisher.stop()
-            change { $0.link_state = 0; $0.link_error = 0; $0.bitrate_kbps = 0; $0.queue_bytes = 0; $0.stalled_ms = 0 }
-            run()
+            guard outlets.indices.contains(slot) else { return }
+            leave(outlets[slot])
+            Wake.shared.poke()
         }
+    }
+    /// Ends one destination's connection. The last one takes the stream off the air.
+    private func leave(_ o: Outlet) {
+        let was = onAir
+        o.stop()
+        if was, !onAir { offAir(); run() }
     }
     func shutdown(_ ms: Int) {
         // Nothing in here may keep the app from quitting, whatever the queue is waiting for.
         let saved = DispatchSemaphore(value: 0), left = DispatchSemaphore(value: 0)
         let end = DispatchTime.now() + .milliseconds(ms)
         queue.async { if let r = self.recording.with({ r in let o = r; r = nil; return o }) { r.finish { saved.signal() } } else { saved.signal() } }
-        DispatchQueue.global(qos: .userInitiated).async { self.unpublish(); left.signal() }
+        DispatchQueue.global(qos: .userInitiated).async { for i in self.outlets.indices { self.unpublish(i) }; left.signal() }
         _ = saved.wait(timeout: end)
         guard left.wait(timeout: end) == .success else { return }
-        publisher.wait(ms)
+        let last = hostNow() + Double(ms) / 1000
+        for o in outlets { o.wait(Int(max(last - hostNow(), 0) * 1000)) }
     }
 
-    private func linked(_ n: UInt32, _ st: Int32, _ why: Int32) {
-        guard n == snap.now.link_attempt, snap.now.link_state != 0 else { return }
-        if st == 2, let job {
-            guard holdBack(job), encodeAt(job.videoKbps, job.soundKbps) else {
+    private func linked(_ o: Outlet, _ n: UInt32, _ st: Int32, _ why: Int32) {
+        guard o.isCurrent(n) else { return }
+        defer { Wake.shared.poke() }
+        if st == 2 {
+            // Whoever comes first starts the encoder. The others join what is already running.
+            if !onAir, !(holdBack() && encodeAt(streamRate.video, streamRate.sound)) {
                 offAir()
-                publisher.stop()
-                change { $0.link_state = 3; $0.link_error = 5 }
+                o.stop()
+                o.fail(5)
                 return
             }
-            // The connection starts with a whole picture, also when a recording was already running.
-            held = false; needsKey = true
-            air.with { $0 = (true, nil) }
-            change { $0.link_state = 2 }
-            return
+            // The connection starts with a whole picture.
+            needsKey = true
+            o.open()
+        } else if st == 3 {
+            let was = onAir
+            o.fail(why)
+            if was, !onAir { offAir(); run() }
         }
-        if st == 3 { offAir(); run() }
-        change { $0.link_state = st; $0.link_error = why }
     }
 
     // MARK: Encoding, once for the stream and the recording
@@ -456,11 +459,11 @@ final class Engine: @unchecked Sendable {
     }
     /// Sets up the privacy delay, if it is on. Without its second encoder there is nothing to put in
     /// the place of discarded pictures, so then the stream doesn't start.
-    private func holdBack(_ job: Publisher.Job) -> Bool {
+    private func holdBack() -> Bool {
         guard delay > 0 else { return true }
-        guard let c = try? VideoEncoder(width: canvas.w, height: canvas.h, fps: canvas.fps, kbps: job.videoKbps, keyframeSeconds: keyframes),
-              let l = DelayLine(delay: delay, fps: canvas.fps, videoKbps: job.videoKbps, soundKbps: job.soundKbps, publisher: publisher, count: { [weak self] sent, dropped in
-                  self?.snap.with { $0.frames_sent += UInt64(sent); $0.frames_dropped += UInt64(dropped) }
+        guard let c = try? VideoEncoder(width: canvas.w, height: canvas.h, fps: canvas.fps, kbps: streamRate.video, keyframeSeconds: keyframes),
+              let l = DelayLine(delay: delay, fps: canvas.fps, soundKbps: streamRate.sound, outlets: outlets, onLost: { [weak self] in
+                  self?.snap.with { $0.frames_dropped += 1 }
               }) else { return false }
         cold = c; cover = c; warming = false
         line.with { $0 = l }
@@ -468,8 +471,6 @@ final class Engine: @unchecked Sendable {
     }
     /// Sends no more packets, not even those that the privacy delay still holds. The encoder goes on for a recording and ends without one.
     private func offAir() {
-        air.with { $0 = (false, nil) }
-        held = false
         line.with { l in let o = l; l = nil; return o }?.stop()
         cover?.close()
         cover = nil; cold = nil; warming = false
@@ -487,19 +488,15 @@ final class Engine: @unchecked Sendable {
         guard let encoder, let picture = last ?? blank() else { return }
         if inEncoder > 4 { snap.with { $0.frames_dropped += 1 }; return }
         // Over a second and a half of unsent data means the network can't keep up. Skipping frames
-        // before the encoder sees them keeps every frame that is sent decodable. A recording still
-        // needs all of them, so then the connection waits for the next whole picture instead. The
-        // privacy delay skips by itself when packets leave it.
+        // before the encoder sees them keeps every frame that is sent decodable. That only works while
+        // nobody else needs them. With a recording, a second destination or the privacy delay, the
+        // outlet itself skips to the next whole picture instead.
         let line = self.line.now, mark = line?.mark ?? 0
-        if line == nil, air.now.ready, let job {
-            let waiting = publisher.report.queued, most = job.videoKbps * 1000 / 8 * 3 / 2
-            if waiting > most {
-                if recording.now == nil { snap.with { $0.frames_dropped += 1 }; return }
-                held = true
-            } else if held, waiting < most / 3 { held = false; needsKey = true }
-        }
+        let open = outlets.filter(\.isOpen)
+        let alone = line == nil && recording.now == nil && open.count == 1
+        if alone, open[0].isBehind { open[0].countDrop(); return }
         if first { first = false; needsKey = true; sound.start(at: time, kbps: rate.sound) }
-        let key = needsKey, skip = held, began = hostNow()
+        let key = needsKey, began = hostNow()
         needsKey = false
         inEncoder += 1; tally.outs += 1
         let scale: CMTimeScale = 90000
@@ -518,15 +515,8 @@ final class Engine: @unchecked Sendable {
             }
             self.recording.now?.add(s)
             if let line { line.add(s, at: time, mark: mark); return }
-            let send = self.air.with { a in
-                guard a.ready, !skip else { return false }
-                if a.from == nil { guard key else { return false }; a.from = time }
-                return true
-            }
-            if skip { self.snap.with { $0.frames_dropped += 1 } }
-            guard send, let plain = s.retimed(s.presentationTimeStamp) else { return }
-            self.publisher.send(.video(plain), bytes: s.totalSampleSize)
-            self.snap.with { $0.frames_sent += 1 }
+            guard let plain = s.retimed(s.presentationTimeStamp) else { return }
+            for o in self.outlets { o.video(plain, key: s.isKey, at: time, whole: alone) }
         }
     }
 
@@ -559,7 +549,7 @@ final class Engine: @unchecked Sendable {
     func stopRecording() { queue.async { self.stopRecordingNow() } }
     private func stopRecordingNow() {
         guard let r = recording.with({ r in let o = r; r = nil; return o }) else { return }
-        if !air.now.ready, snap.now.link_state != 2 { endEncoding(); run() }
+        if !onAir { endEncoding(); run() }
         r.finish {}
     }
     func mark() { queue.async { self.recording.now?.mark(at: hostNow()) } }
@@ -592,7 +582,7 @@ final class Engine: @unchecked Sendable {
     private func drowse() {
         nap?.cancel()
         let w = DispatchWorkItem { [weak self] in
-            guard let self, self.job == nil, self.recording.now == nil, !self.asleep else { return }
+            guard let self, !self.outlets.contains(where: \.isOn), self.recording.now == nil, !self.asleep else { return }
             self.asleep = true
             self.sync(); self.camera.set(""); self.sound.setMic(""); self.run()
         }

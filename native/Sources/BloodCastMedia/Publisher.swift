@@ -5,7 +5,7 @@ import Logboard
 import Network
 import RTMPHaishinKit
 
-/// One RTMP or RTMPS connection attempt at a time, over HaishinKit.
+/// One destination's RTMP or RTMPS connection, one attempt at a time, over HaishinKit.
 ///
 /// HaishinKit only carries packets that are already compressed. Whether to try again is decided in
 /// Blood. The stream key lives in the attempt's task and nowhere else.

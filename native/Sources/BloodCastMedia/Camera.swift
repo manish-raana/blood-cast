@@ -8,9 +8,12 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
     private let frames: DispatchQueue
     private let control = DispatchQueue(label: "bloodcast.camera")
     private var session: AVCaptureSession?
-    private var id = ""
+    private var id = "", turn = 0   // control only
     private var watchers: [NSObjectProtocol] = []
     private var test: DispatchSourceTimer?
+    /// Whether a picture has come since the camera was started. A session can run without sending any.
+    private let live = Locked(false)
+    private static let patience = 8.0
 
     init(frames: DispatchQueue) {
         self.frames = frames
@@ -19,6 +22,10 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
             guard let self, let d = n.object as? AVCaptureDevice else { return }
             let gone = d.uniqueID
             self.control.async { if !self.id.isEmpty && gone == self.id { self.close(); self.onState?(3) } }
+        })
+        watchers.append(NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: nil, queue: nil) { [weak self] n in
+            guard let self, let s = n.object as? AVCaptureSession else { return }
+            self.control.async { if s === self.session { self.close(); self.onState?(4) } }
         })
     }
 
@@ -29,7 +36,8 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
         id = want
         guard !want.isEmpty else { onState?(0); return }
         onState?(1)
-        if want == TestCamera.id { test = TestCamera.run(on: frames) { [weak self] in self?.onFrame?($0) }; onState?(2); return }
+        live.with { $0 = false }
+        if want == TestCamera.id { test = TestCamera.run(on: frames) { [weak self] in self?.arrived($0) }; watch(); return }
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { onState?(5); return }
         guard let d = AVCaptureDevice(uniqueID: want) else { onState?(3); return }
         let s = AVCaptureSession()
@@ -46,10 +54,26 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
         s.commitConfiguration()
         s.startRunning()
         session = s
-        onState?(s.isRunning ? 2 : 4)
+        if s.isRunning { watch() } else { close(); onState?(4) }
+    }
+
+    /// Gives up on a camera that sends nothing: a closed lid, or another app holding on to it.
+    private func watch() {
+        turn += 1
+        let mine = turn
+        control.asyncAfter(deadline: .now() + Self.patience) { [weak self] in
+            guard let self, mine == self.turn, !self.live.now else { return }
+            self.close()
+            self.onState?(4)
+        }
+    }
+    private func arrived(_ b: CVPixelBuffer) {
+        if live.with({ let first = !$0; $0 = true; return first }) { onState?(2) }
+        onFrame?(b)
     }
 
     private func close() {
+        turn += 1
         test?.cancel()
         test = nil
         guard let s = session else { return }
@@ -59,12 +83,12 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput s: CMSampleBuffer, from connection: AVCaptureConnection) {
-        if let b = s.imageBuffer { onFrame?(b) }
+        if let b = s.imageBuffer { arrived(b) }
     }
 }
 
 /// A made-up camera for automated tests: left half red, right half blue. It is only offered when
-/// BLOODCAST_TEST_CAMERA is set, so tests of the webcam overlay need no real camera and no permission.
+/// BLOODCAST_TEST_CAMERA is set, and with the value "dark" it never sends a picture, so tests of the webcam overlay need no real camera and no permission.
 enum TestCamera {
     static let id = "bloodcast-test-camera"
     static let isOn = ProcessInfo.processInfo.environment["BLOODCAST_TEST_CAMERA"] != nil
@@ -76,7 +100,8 @@ enum TestCamera {
         }
         let t = DispatchSource.makeTimerSource(queue: queue)
         t.schedule(deadline: .now(), repeating: 1.0 / 30)
-        t.setEventHandler { if let picture { frame(picture) } }
+        let dark = ProcessInfo.processInfo.environment["BLOODCAST_TEST_CAMERA"] == "dark"
+        t.setEventHandler { if !dark, let picture { frame(picture) } }
         t.resume()
         return t
     }

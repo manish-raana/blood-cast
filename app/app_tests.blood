@@ -8,27 +8,33 @@ priv fn ready() -> App {
     let a = begin(move settings, Access { screen: 1i32, camera: 1i32, mic: 1i32 })
     step(mut a, .Plugged { devices: [Device { id: "cam-1", name: "Camera", video: true }, Device { id: "mic-1", name: "Microphone" }, Device { id: "mic-2", name: "Other microphone" }] })
     step(mut a, .Pick { source: Choice { kind: DISPLAY, id: 7, title: "Display" } })
-    step(mut a, .Media { now: Snapshot { capture: ON }, at: 100.0 })
+    step(mut a, .Media { now: Snapshot { capture: ON }, links: [], at: 100.0 })
     a.todo = []
     a
 }
 
-priv fn media(mut a: App, now: Snapshot, at: f64) { step(mut a, .Media { now, at }) }
+/// A reading of the engine in which the connections are as they were.
+priv fn media(mut a: App, now: Snapshot, at: f64) { let links = a.links.clone(); step(mut a, .Media { now, links: move links, at }) }
+/// A reading in which nothing but the connections changed.
+priv fn linked(mut a: App, move links: Vec<Link>, at: f64) { let now = a.media; step(mut a, .Media { now, links: move links, at }) }
+
+const UP: Link = Link { state: LINK_UP, attempt: 1u32 }
+const LOST_LINK: Link = Link { state: LINK_FAILED, error: 4i32, attempt: 1u32 }
 
 /// Goes live and returns the engine's report at that moment.
 priv fn live(mut a: App) -> Snapshot {
     step(mut a, .Start)
-    step(mut a, .Began { attempt: 1u32 })
-    let now = Snapshot { capture: ON, camera: a.media.camera, mic: a.media.mic, link: LINK_UP, link_attempt: 1u32 }
-    media(mut a, now, 101.0)
+    for i in 0..a.stream.places.len() { step(mut a, .Began { place: i, attempt: 1u32 }) }
+    let links = Vec.filled<Link>(a.stream.places.len(), UP)
+    linked(mut a, move links, 101.0)
     a.todo = []
-    now
+    a.media
 }
 
 fn did(a: App, what: str) -> u64 {
     let n: u64 = 0
     for d in a.todo {
-        let name = match d { .Share => "share", .Connect => "connect", .Hangup => "hangup", .Mute => "mute", .Privacy => "privacy", .Camera => "camera", .Mic => "mic", .Ask { .. } => "ask", .Quit => "quit", .Save => "save", .SaveKey { .. } => "savekey", .ForgetKey { .. } => "forgetkey", .Canvas => "canvas", .Motion => "motion", .Style => "style", .Picture => "picture", .Protect => "protect", .Discard => "discard", .Record => "record", .StopRecord => "stoprecord", .Mark => "mark", .PickPicture => "pickpicture", _ => "" }
+        let name = match d { .Share => "share", .Connect { .. } => "connect", .Hangup { .. } => "hangup", .Mute => "mute", .Privacy => "privacy", .Camera => "camera", .Mic => "mic", .Ask { .. } => "ask", .Quit => "quit", .Save => "save", .SaveKey { .. } => "savekey", .ForgetKey { .. } => "forgetkey", .Canvas => "canvas", .Motion => "motion", .Style => "style", .Picture => "picture", .Protect => "protect", .Discard => "discard", .Record => "record", .StopRecord => "stoprecord", .Mark => "mark", .PickPicture => "pickpicture", _ => "" }
         if name == what { n += 1 }
     }
     n
@@ -66,7 +72,7 @@ test "start connects, goes live and stop returns to the preview with everything 
     assert a.stream.is_live()
     let before = a.settings.clone()
     step(mut a, .Stop)
-    assert did(a, "hangup") == 1 && a.stream.phase == .Idle
+    assert did(a, "hangup") == 1 && a.stream.phase() == .Idle
     assert a.settings == before && a.source.id == 7 && a.can_start()
 }
 
@@ -90,25 +96,25 @@ test "start leads to whatever is missing" {
 
 test "a lost connection is retried with the same settings, and a stop ends the retries" {
     let a = ready()
-    let now = live(mut a)
-    media(mut a, now, 130.0)
-    media(mut a, Snapshot { link: LINK_FAILED, link_error: 4i32, ..now }, 131.0)
-    assert a.stream.phase is .Waiting { .. }
-    assert a.stream.tries == 1u32
-    media(mut a, Snapshot { link: LINK_FAILED, link_error: 4i32, ..now }, 140.0)
+    let _ = live(mut a)
+    linked(mut a, [UP], 130.0)
+    linked(mut a, [LOST_LINK], 131.0)
+    assert a.stream.phase() is .Waiting { .. }
+    assert a.stream.places[0].stream.tries == 1u32
+    linked(mut a, [LOST_LINK], 140.0)
     assert did(a, "connect") == 1
     a.todo = []
     step(mut a, .Stop)
-    media(mut a, Snapshot { link: LINK_FAILED, link_error: 4i32, ..now }, 200.0)
-    assert did(a, "connect") == 0 && a.stream.phase == .Idle
+    linked(mut a, [LOST_LINK], 200.0)
+    assert did(a, "connect") == 0 && a.stream.phase() == .Idle
 }
 
 test "a rejected key is explained and leads back to the destination" {
     let a = ready()
     step(mut a, .Start)
-    step(mut a, .Began { attempt: 1u32 })
-    media(mut a, Snapshot { capture: ON, link: LINK_FAILED, link_error: 3i32, link_attempt: 1u32 }, 102.0)
-    assert a.stream.phase is .Failed { .. }
+    step(mut a, .Began { place: 0, attempt: 1u32 })
+    linked(mut a, [Link { state: LINK_FAILED, error: 3i32, attempt: 1u32 }], 102.0)
+    assert a.stream.phase() is .Failed { .. }
     assert a.note is .Some(n) && n.bad && n.fix == .EditKey
     step(mut a, .Fix)
     assert a.panel == .Edit && a.form.id == "destination-1"
@@ -168,11 +174,84 @@ test "unplugging the microphone or camera turns it off, says so and keeps the st
     assert !a.settings.camera_on && did(a, "camera") == 1 && a.stream.is_live()
 }
 
+test "the camera and microphone start as soon as macOS allows them" {
+    let a = ready()
+    a.access = Access { screen: 1i32 }
+    step(mut a, .CameraOnOff)
+    step(mut a, .Allowed { access: Access { screen: 1i32, camera: 1i32 } })
+    assert a.settings.camera_on && did(a, "camera") == 1 && a.note is .None
+    step(mut a, .MicOnOff)
+    assert a.is_quiet() && did(a, "ask") == 2 && a.note is .Some(n) && n.fix == .MicSettings
+    step(mut a, .Allowed { access: Access { screen: 1i32, camera: 1i32, mic: 1i32 } })
+    assert !a.is_quiet() && a.settings.camera_on && did(a, "mic") == 1 && a.note is .None
+    step(mut a, .CameraOnOff)
+    assert !a.settings.camera_on
+}
+
 test "another microphone never takes over by itself" {
     let a = ready()
     step(mut a, .MicOnOff)
     step(mut a, .Plugged { devices: [Device { id: "mic-2", name: "Other microphone" }] })
-    assert !a.settings.mic_on
+    assert !a.settings.mic_on && a.note is .Some(_)
+}
+
+test "a camera that sends nothing, or that macOS takes away, is turned off and explained" {
+    for state in [BROKEN, DENIED] {
+        let a = ready()
+        step(mut a, .CameraOnOff)
+        media(mut a, Snapshot { capture: ON, camera: state }, 101.0)
+        assert !a.settings.camera_on && a.note is .Some(n) && (n.fix == .CameraSettings) == (state == DENIED)
+        step(mut a, .MicOnOff)
+        media(mut a, Snapshot { capture: ON, mic: state }, 102.0)
+        assert !a.settings.mic_on && a.note is .Some(m) && (m.fix == .MicSettings) == (state == DENIED)
+    }
+}
+
+test "blurring the background needs a camera that is on" {
+    let a = ready()
+    step(mut a, .CameraEffects)
+    assert a.note is .Some(_) && a.todo.is_empty()
+    step(mut a, .CameraOnOff)
+    a.todo = []
+    step(mut a, .CameraEffects)
+    assert a.todo.len() == 1
+}
+
+test "a layout with room for the webcam says so while there is none" {
+    let a = ready()
+    step(mut a, .Effects { to: cast.Effects { layout: .Side, ..fx(a) } })
+    assert a.note is .Some(n) && !n.bad
+    a.note = .None
+    step(mut a, .CameraOnOff)
+    step(mut a, .Effects { to: cast.Effects { layout: .Facecam, ..fx(a) } })
+    assert a.note is .None
+}
+
+test "your own picture is the background once it is chosen, and cancelling changes nothing" {
+    let a = ready()
+    step(mut a, .Effects { to: cast.Effects { background: .Ocean, ..fx(a) } })
+    step(mut a, .Effects { to: cast.Effects { background: .Picture, ..fx(a) } })
+    assert did(a, "pickpicture") == 1 && a.settings.effects.background == .Ocean && a.note is .None
+    step(mut a, .PictureFile { path: "/tmp/picture.png" })
+    assert a.settings.effects.background == .Picture && did(a, "picture") == 1
+}
+
+test "Code mode asks for what it needs, once, and says what it does until then" {
+    let a = ready()
+    step(mut a, .Effects { to: cast.Effects { mode: .Developer, ..fx(a) } })
+    assert did(a, "ask") == 1 && a.note is .Some(n) && n.fix == .CaretSettings
+    step(mut a, .Effects { to: cast.Effects { ripple: true, ..fx(a) } })
+    assert did(a, "ask") == 1
+    step(mut a, .Allowed { access: Access { caret: 1i32, ..a.access } })
+    assert a.note is .None
+}
+
+test "a privacy shortcut that another app has is reported, with a way to change it" {
+    let a = ready()
+    step(mut a, .ShortcutTaken { taken: true })
+    assert a.note is .Some(n) && n.fix == .PrivacyKeys
+    step(mut a, .Fix)
+    assert a.panel == .Settings
 }
 
 test "permission is asked when a device is first turned on, and a refusal is explained" {
@@ -180,9 +259,13 @@ test "permission is asked when a device is first turned on, and a refusal is exp
     a.access = Access { screen: 1i32 }
     step(mut a, .CameraOnOff)
     assert did(a, "ask") == 1 && did(a, "camera") == 0
+    // Until macOS says yes the camera isn't shown as on, and pressing again asks again.
+    assert !a.settings.camera_on && a.note is .Some(n) && n.fix == .CameraSettings
+    step(mut a, .CameraOnOff)
+    assert did(a, "ask") == 2 && did(a, "camera") == 0
     a.todo = []
     step(mut a, .Allowed { access: Access { screen: 1i32, camera: 2i32 } })
-    assert !a.settings.camera_on
+    assert !a.settings.camera_on && a.note is .Some(n) && n.fix == .CameraSettings
     step(mut a, .CameraOnOff)
     assert !a.settings.camera_on && did(a, "ask") == 0
     assert a.note is .Some(n) && n.fix == .CameraSettings
@@ -248,14 +331,14 @@ test "the delay is off until it is chosen, and stays as it is under a live strea
     step(mut a, .Delay { seconds: 4i32 })
     assert a.settings.privacy.delay == 4i32 && did(a, "save") == 1
     let _ = live(mut a)
-    assert a.stream.delay == 4.0
+    assert a.stream.places[0].stream.delay == 4.0
     step(mut a, .Delay { seconds: 0i32 })
     assert a.settings.privacy.delay == 4i32 && did(a, "save") == 0
     assert a.note is .Some(n) && n.text.contains("Stop first")
     step(mut a, .Stop)
     step(mut a, .Delay { seconds: 0i32 })
     step(mut a, .Start)
-    assert a.settings.privacy.delay == 0i32 && a.stream.delay == 0.0
+    assert a.settings.privacy.delay == 0i32 && a.stream.places[0].stream.delay == 0.0
 }
 
 test "closing the window quits, but asks first while live" {
@@ -278,7 +361,7 @@ test "quality and destination can't change under a live stream" {
     let _ = live(mut a)
     step(mut a, .PickQuality { quality: .Hd720p30 })
     step(mut a, .PickDestination { id: "other" })
-    assert a.settings.quality == .Hd1080p30 && a.settings.chosen == "destination-1" && did(a, "canvas") == 0
+    assert a.settings.quality == .Hd1080p30 && a.settings.live_to == ["destination-1"] && did(a, "canvas") == 0 && a.note is .Some(_)
 }
 
 priv fn type_key(mut a: App, text: str) {
@@ -310,7 +393,8 @@ test "saving hands the key to the Keychain only, and an unchanged key stays" {
     type_key(mut a, "live_abc-123")
     let id = a.form.id.clone()
     step(mut a, .SaveForm)
-    assert a.panel == .None && did(a, "savekey") == 1 && a.settings.chosen == id
+    // The list opens to show that both are chosen now.
+    assert a.panel == .Destinations && did(a, "savekey") == 1 && a.settings.live_to == ["destination-1", id.clone()]
     assert !std.json.encode(a.settings).contains("live_abc-123")
     a.todo = []
     step(mut a, .EditDestination { id: id.clone() })
@@ -327,7 +411,7 @@ test "saving hands the key to the Keychain only, and an unchanged key stays" {
 test "a missing key opens the destination instead of connecting" {
     let a = ready()
     step(mut a, .Start)
-    step(mut a, .NoKey { denied: false })
+    step(mut a, .NoKey { place: 0, denied: false })
     assert !a.stream.is_busy() && a.panel == .Edit && a.form.problem == .Some(.NoKey)
 }
 
@@ -408,10 +492,15 @@ test "shortcuts are only shown once macOS allows it" {
     let a = ready()
     step(mut a, .Effects { to: cast.Effects { keys: true, ..fx(a) } })
     assert did(a, "ask") == 1 && a.note is .Some(n) && n.fix == .KeysSettings
-    assert style_of(a.settings, a.access).keys == 0i32
+    assert style_of(a.settings, a.access).keys == 0i32 && !a.shows_keys()
+    // The switch stays off until then, and pressing it again asks again.
+    step(mut a, .KeysOnOff)
+    assert did(a, "ask") == 2 && a.settings.effects.keys
     a.todo = []
     step(mut a, .Allowed { access: Access { keys: 1i32, ..a.access } })
-    assert style_of(a.settings, a.access).keys == 1i32 && did(a, "style") == 1 && a.note is .None
+    assert style_of(a.settings, a.access).keys == 1i32 && did(a, "style") == 1 && a.note is .None && a.shows_keys()
+    step(mut a, .KeysOnOff)
+    assert !a.settings.effects.keys && !a.shows_keys()
 }
 
 test "there is never more than one cursor" {
@@ -429,7 +518,12 @@ test "privacy mode always hides something" {
     assert !a.settings.private_mic_off
     step(mut a, .PrivateOptions { screen: false, camera: true, sound: false })
     step(mut a, .PrivateOptions { screen: false, camera: false, sound: false })
-    assert a.settings.privacy.camera
+    assert a.settings.privacy.camera && a.note is .Some(_)
+    // The same with the microphone as the last one.
+    step(mut a, .PrivateMic)
+    step(mut a, .PrivateOptions { screen: false, camera: false, sound: false })
+    step(mut a, .PrivateMic)
+    assert a.settings.private_mic_off
 }
 
 test "the message is used while it is typed, and an empty one is never shown" {
@@ -475,10 +569,10 @@ test "a recording that came with the stream ends with it, and one of its own goe
     let a = ready()
     a.settings.recording.always = true
     step(mut a, .Start)
-    step(mut a, .Began { attempt: 1u32 })
-    media(mut a, Snapshot { capture: ON, link: LINK_UP, link_attempt: 1u32 }, 101.0)
+    step(mut a, .Began { place: 0, attempt: 1u32 })
+    linked(mut a, [UP], 101.0)
     assert did(a, "record") == 1
-    media(mut a, Snapshot { capture: ON, link: LINK_UP, link_attempt: 1u32, record: RECORDING }, 101.5)
+    media(mut a, Snapshot { capture: ON, record: RECORDING }, 101.5)
     step(mut a, .Stop)
     assert did(a, "stoprecord") == 1
     let b = ready()
@@ -504,4 +598,108 @@ test "held view stays put" {
     let a = ready()
     step(mut a, .Lock)
     assert a.locked && did(a, "motion") == 1 && motion_of(a.settings, a.locked).locked == 1i32
+}
+
+/// Three destinations: X, YouTube and Twitch.
+priv fn three() -> App {
+    let a = ready()
+    a.settings.put(cast.Destination { id: "destination-2", platform: .YouTube, server: "rtmps://two.example.com/app" })
+    a.settings.put(cast.Destination { id: "destination-3", platform: .Twitch, server: "rtmps://three.example.com/app" })
+    a
+}
+
+test "one start goes live everywhere, and one stop ends it everywhere" {
+    let a = three()
+    step(mut a, .Start)
+    assert did(a, "connect") == 3 && a.stream.places.len() == 3
+    // Twitch takes the least, and there is one picture for all.
+    assert a.plan() == cast.plan_for(.Twitch, a.settings.quality)
+    let _ = live(mut a)
+    assert a.stream.live_count() == 3
+    assert a.note is .Some(n) && !n.bad && n.text.contains("X Live Studio") && n.text.contains("YouTube Studio")
+    a.todo = []
+    step(mut a, .Stop)
+    assert did(a, "hangup") == 3 && !a.stream.is_busy() && a.stream.places.is_empty() && a.note is .None
+}
+
+test "only what is ticked is streamed to, and the last tick stays" {
+    let a = three()
+    step(mut a, .PickDestination { id: "destination-1" })
+    step(mut a, .PickDestination { id: "destination-3" })
+    assert a.settings.live_to == ["destination-2"] && did(a, "save") == 2
+    step(mut a, .PickDestination { id: "destination-2" })
+    assert a.settings.live_to == ["destination-2"] && did(a, "save") == 2
+    step(mut a, .Start)
+    assert did(a, "connect") == 1 && a.stream.places[0].id == "destination-2"
+}
+
+test "a destination that is turned away says so by name, and the others go on" {
+    let a = three()
+    let _ = live(mut a)
+    a.window = false
+    linked(mut a, [UP, LOST_LINK, UP], 103.0)
+    assert a.stream.is_live() && a.stream.live_count() == 2 && did(a, "hangup") == 1
+    assert a.note is .Some(n) && n.bad && n.fix == .EditKey && n.text.starts_with("YouTube: ")
+    // The window doesn't come up over what the others show.
+    assert !a.window && short_of(a, "") == "2 of 3"
+    step(mut a, .Fix)
+    assert a.panel == .Edit && a.form.id == "destination-2"
+    step(mut a, .KeyKnown { id: "destination-2", found: true })
+    // It can be put right, but not removed, while the others are live.
+    step(mut a, .RemoveDestination)
+    assert a.settings.destinations.len() == 3
+    a.todo = []
+    step(mut a, .SaveForm)
+    assert did(a, "connect") == 0 && a.note is .Some(m) && m.fix == .Retry
+    step(mut a, .Fix)
+    assert did(a, "connect") == 1 && a.todo.any({ d => d is .Connect { place } && place == 1 })
+    assert a.stream.live_count() == 2 && a.stream.places[1].stream.is_busy()
+}
+
+test "a missing key keeps one destination away, not the others" {
+    let a = three()
+    step(mut a, .Start)
+    step(mut a, .NoKey { place: 2, denied: false })
+    assert a.stream.is_busy() && a.panel == .None && a.note is .Some(n) && n.fix == .EditKey && n.text.starts_with("Twitch: ")
+    step(mut a, .Fix)
+    assert a.form.id == "destination-3"
+}
+
+test "the stream is over when the last destination is" {
+    let a = three()
+    a.settings.recording.always = true
+    step(mut a, .Start)
+    for i in 0..3 { step(mut a, .Began { place: i, attempt: 1u32 }) }
+    linked(mut a, [UP, Link {}, Link {}], 101.0)
+    linked(mut a, [UP, UP, UP], 102.0)
+    // It is recorded once, not once for each.
+    assert did(a, "record") == 1
+    a.window = false
+    linked(mut a, [LOST_LINK, UP, UP], 103.0)
+    linked(mut a, [LOST_LINK, LOST_LINK, UP], 104.0)
+    assert a.stream.is_busy() && did(a, "stoprecord") == 0 && !a.window
+    linked(mut a, [LOST_LINK, LOST_LINK, LOST_LINK], 105.0)
+    assert !a.stream.is_busy() && did(a, "stoprecord") == 1 && a.window
+}
+
+test "a lost destination comes back without touching the others" {
+    let a = three()
+    let _ = live(mut a)
+    linked(mut a, [UP, UP, UP], 130.0)
+    linked(mut a, [UP, UP, LOST_LINK], 131.0)
+    assert a.stream.live_count() == 2 && a.note is .Some(n) && !n.bad
+    a.todo = []
+    linked(mut a, [UP, UP, Link {}], 133.0)
+    assert did(a, "connect") == 1 && did(a, "hangup") == 0
+    step(mut a, .Began { place: 2, attempt: 2u32 })
+    linked(mut a, [UP, UP, Link { attempt: 2u32, ..UP }], 134.0)
+    assert a.stream.live_count() == 3 && a.stream.elapsed(a.now) == 33.0
+}
+
+test "what goes out is counted over all connections" {
+    let a = three()
+    let _ = live(mut a)
+    media(mut a, Snapshot { frames_dropped: 2, ..a.media }, 101.5)
+    linked(mut a, [Link { bitrate_kbps: 6000u32, ..UP }, Link { bitrate_kbps: 5900u32, frames_dropped: 7, ..UP }, UP], 102.0)
+    assert a.sending() == 11900u32 && a.dropped() == 9
 }

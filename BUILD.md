@@ -15,23 +15,25 @@ HaishinKit is pinned to 2.3.3, and `native/Package.resolved` pins what it needs.
 |---|---|
 | `scripts/bundle.sh` | `build/BloodCast.app`, release |
 | `scripts/bundle.sh --debug` | the same, unoptimized Blood code |
-| `scripts/make-dmg.sh` | `build/BloodCast-0.2.0.dmg` from that app |
+| `scripts/make-dmg.sh` | `build/BloodCast-0.3.0.dmg` from that app |
 | `scripts/build-dev.sh` | `build/bloodcast-dev`, the plain program, for tests |
 | `swift scripts/make-icon.swift` | redraws the app icon |
 
 Without a certificate, the app gets an ad hoc signature that changes with every build. macOS then asks again for screen
-recording and Keychain access. To avoid that, sign with your own certificate:
+recording, camera, microphone and Keychain access. To avoid that, sign with your own certificate:
 
 ```sh
 SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" scripts/bundle.sh
 ```
 
+If two certificates have the same name, use the fingerprint that `security find-identity -v -p codesigning` shows instead.
+
 ## Test
 
 | Command | What it does |
 |---|---|
-| `scripts/test.sh fast` | lint and 93 unit tests |
-| `scripts/test.sh` | those, plus 19 streams and recordings on this Mac |
+| `scripts/test.sh fast` | lint and 117 unit tests |
+| `scripts/test.sh` | those, plus 23 streams and recordings on this Mac |
 | `scripts/e2e.py reconnect zoom` | only the named ones |
 | `scripts/e2e.py protected` | records your own display while a cyan test window opens, with and without protection. Needs screen recording permission; the recordings are deleted |
 
@@ -43,6 +45,9 @@ in, and where.
 The `delay` tests check the privacy delay. One records at the same time: the recording isn't delayed and has the same encoded
 pictures, so it tells when each received picture was made.
 
+The `several` tests stream to two or three servers at once. One of them dies and comes back, can't be reached, or stops reading, and
+the others must not lose a single picture.
+
 To try the app by hand without going live anywhere:
 
 ```sh
@@ -51,10 +56,13 @@ scripts/test-server.sh
 
 It prints the server URL and key to enter, and records what arrives to `build/received.flv`.
 
+Open the app with `open`, as above, or from Finder. Started directly from a terminal, macOS asks whether the *terminal* may use the camera,
+and some terminals can't even be asked. `open --env NAME=value build/BloodCast.app` passes one of these on:
+
 These environment variables are for testing:
 
 - `BLOODCAST_DATA=folder` keeps settings in another folder and keys under a separate Keychain name
-- `BLOODCAST_TEST_CAMERA=1` adds a red and blue test camera, so no real one is needed
+- `BLOODCAST_TEST_CAMERA=1` adds a red and blue test camera, so no real one is needed. With `dark` it never sends a picture
 - `BLOODCAST_STATS=1` shows measurements over the preview: capture and output rate, drawing and encoding time, dropped pictures,
   memory and bitrate. Viewers don't see them
 - `BLOODCAST_TEST_POINTER=0.2,0.3` acts as if someone clicked there every six seconds, without touching the real pointer
@@ -82,12 +90,13 @@ Not done yet. It needs a paid Apple Developer account and a **Developer ID Appli
 3. Notarize and staple:
 
    ```sh
-   xcrun notarytool submit build/BloodCast-0.2.0.dmg --keychain-profile bloodcast --wait
-   xcrun stapler staple build/BloodCast-0.2.0.dmg
-   spctl --assess --type open --context context:primary-signature -v build/BloodCast-0.2.0.dmg
+   xcrun notarytool submit build/BloodCast-0.3.0.dmg --keychain-profile bloodcast --wait
+   xcrun stapler staple build/BloodCast-0.3.0.dmg
+   spctl --assess --type open --context context:primary-signature -v build/BloodCast-0.3.0.dmg
    ```
 
-Test the hardened build with camera, microphone and screen before you publish it. Only the ad hoc build has been run.
+Test the hardened build with camera, microphone and screen before you publish it. A build signed for development, with the same
+hardened runtime, passes the streaming tests; camera, microphone and screen capture weren't part of them.
 
 A DMG without notarization is blocked by macOS on other Macs. People can allow it under System Settings, Privacy &
 Security, but don't ask them to.

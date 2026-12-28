@@ -24,8 +24,19 @@ priv fn access() -> Access needs { Native } {
 
 /// Whether `now` says something new that can't wait for the next regular reading.
 priv fn is_news(was: Snapshot, now: Snapshot) -> bool {
-    was.link != now.link || was.link_attempt != now.link_attempt || was.capture != now.capture || was.camera != now.camera || was.mic != now.mic || was.mic_level != now.mic_level || was.record != now.record || was.cam_x != now.cam_x || was.cam_y != now.cam_y
+    was.capture != now.capture || was.camera != now.camera || was.mic != now.mic || was.mic_level != now.mic_level || was.record != now.record || was.cam_x != now.cam_x || was.cam_y != now.cam_y
 }
+
+/// Whether a connection came up, ended or was started since the last reading.
+priv fn is_link_news(was: [Link], now: [Link]) -> bool {
+    if was.len() != now.len() { return true }
+    for i in 0..now.len() { if was[i].state != now[i].state || was[i].attempt != now[i].attempt { return true } }
+    false
+}
+
+/// A stream key in use. It isn't `Show`, so it can't end up in a log.
+struct Held { id: str, key: str }
+priv fn forget(mut held: Vec<Held>, id: str) { let all = std.mem.take(mut held); for h in move all { if h.id != id { held.push(move h) } } }
 
 priv fn mods_of(s: cast.Shortcut) -> ui.Mods { ui.Mods { cmd: s.command, shift: s.shift, opt: s.option, ctrl: s.control } }
 
@@ -39,9 +50,9 @@ pub fn run_app() needs { Native, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, 
     let listed = 0u32
     let plugged = 0u32
     let polled = 0.0
-    // The stream key, held only while a stream is on. Reconnecting must not need the Keychain, which
+    // The stream keys, held only while a stream is on. Reconnecting must not need the Keychain, which
     // may be locked by then or ask for a password.
-    let held = ""
+    let held: Vec<Held> = []
     let extra = false
     while r.next(mut a, { s, mut sh =>
         sh.window_with(.Main, NAME, main_window(s))
@@ -63,8 +74,9 @@ pub fn run_app() needs { Native, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, 
 
         // What the engine reports.
         let now = look()
+        let links = look_links(a.stream.places.len())
         let at = Native.now()
-        if is_news(a.media, now) || at - a.now >= READING { out.push(.Media { now, at }) }
+        if is_news(a.media, now) || is_link_news(a.links, links) || at - a.now >= READING { out.push(.Media { now, links: move links, at }) }
         if now.sources_rev != listed { listed = now.sources_rev; out.push(.Listed { sources: read_sources() }) }
         if now.devices_rev != plugged { plugged = now.devices_rev; out.push(.Plugged { devices: read_devices() }) }
         if at - polled >= 0.5 || now.capture != ON { polled = at; let is = access(); if is != a.access { out.push(.Allowed { access: is }) } }
@@ -103,11 +115,11 @@ pub fn run_app() needs { Native, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, 
         if quitting { r.request_quit() }
 
         // These two shortcuts are only taken from other apps while something is on.
-        if a.is_busy() != extra { extra = a.is_busy(); extra_keys(mut r, extra) }
+        if a.is_busy() != extra { extra = a.is_busy(); for s in extra_keys(mut r, extra) { a.todo.push(.Tell { text: "Another app uses ${s.label()}, so it does nothing here." }) } }
 
         let live = a.stream.is_busy()
-        if !live && !held.is_empty() { held = "" }
-        Native.menubar(flag(live), flag(a.can_start()), flag(!a.is_quiet()), 1i32, flag(a.settings.camera_on), 1i32, flag(a.hidden), flag(a.is_recording()), flag(a.locked), std.bytes.of_str(if live { cast.clock(a.stream.elapsed(a.now)) } else if a.is_recording() { cast.clock(a.media.record_seconds.to_f64()) } else { "" }))
+        if !live && !held.is_empty() { held = [] }
+        Native.menubar(flag(live), flag(a.can_start()), flag(!a.is_quiet()), 1i32, flag(a.settings.camera_on), 1i32, flag(a.hidden), flag(a.is_recording()), flag(a.locked), std.bytes.of_str(if live { "${cast.clock(a.stream.elapsed(a.now))}${short_of(a, "  ")}" } else if a.is_recording() { cast.clock(a.media.record_seconds.to_f64()) } else { "" }))
         // The settings button sits in the title bar.
         Native.titlebar((a.win_w - 46.0).to_f64(), a.win_w.to_f64())
     }
@@ -148,17 +160,20 @@ priv fn register(mut r: ui.app.Runner<Win, Msg>, s: cast.Shortcut) -> bool needs
 /// Holding the view and setting a marker, from any app.
 pub const LOCK: cast.Shortcut = cast.Shortcut { key: "L" }
 pub const MARK: cast.Shortcut = cast.Shortcut { key: "M" }
-priv fn extra_keys(mut r: ui.app.Runner<Win, Msg>, on: bool) needs { ui.WindowHost } {
+/// Returns those that macOS refused.
+priv fn extra_keys(mut r: ui.app.Runner<Win, Msg>, on: bool) -> Vec<cast.Shortcut> needs { ui.WindowHost } {
+    let refused: Vec<cast.Shortcut> = []
     let _ = r.with_window(.Main) { mut w =>
         for (id, s) in [(LOCK_KEY, LOCK), (MARK_KEY, MARK)] {
             let _ = w.unregister_hotkey(id)
-            if on { if s.code() is .Some(code) { let _ = w.register_hotkey(id, code, mods_of(s)) } }
+            if on { if s.code() is .Some(code) { if !w.register_hotkey(id, code, mods_of(s)) { refused.push(s.clone()) } } }
         }
     }
+    refused
 }
 
 /// Does one thing outside the app, and reports back in `out` when it matters.
-priv fn carry_out(a: App, move d: Do, mut out: Vec<Msg>, mut held: str) needs { Native, std.sys.Env, std.sys.Fs, ui.desktop.Host, ui.desktop.CredentialHost } {
+priv fn carry_out(a: App, move d: Do, mut out: Vec<Msg>, mut held: Vec<Held>) needs { Native, std.sys.Env, std.sys.Fs, ui.desktop.Host, ui.desktop.CredentialHost } {
     match move d {
         .Canvas => { let p = a.plan(); let (w, h) = size_of(p, a.settings.effects); Native.canvas(w, h, p.fps) }
         .Share => Native.source(a.source.kind, a.source.id)
@@ -188,26 +203,33 @@ priv fn carry_out(a: App, move d: Do, mut out: Vec<Msg>, mut held: str) needs { 
         .CameraEffects => Native.camera_effects()
         .PickPicture => {
             let files = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { prompt: .Some("Use Picture"), allowed_extensions: ["png", "jpg", "jpeg", "heic", "webp", "tiff"] })? } catch { _ => .None }
-            if files is .Some(f) && f.len() > 0 { out.push(.PictureFile { path: f[0].clone() }) } else if a.settings.effects.picture.is_empty() { out.push(.BadPicture) }
+            if files is .Some(f) && f.len() > 0 { out.push(.PictureFile { path: f[0].clone() }) }
         }
         .PickFolder => {
             let files = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { prompt: .Some("Use Folder"), can_choose_files: false, can_choose_directories: true })? } catch { _ => .None }
             if files is .Some(f) && f.len() > 0 { out.push(.RecordingOptions { to: cast.Recording { folder: f[0].clone(), ..a.settings.recording.clone() } }) }
         }
-        .Connect => {
-            let .Some(dest) = a.settings.destination() else { out.push(.NoKey { denied: false }); return }
-            if held.is_empty() { held = try { read_key(dest.id)? } catch { ui.desktop.CredentialError.NotFound => { out.push(.NoKey { denied: false }); return }, _ => { out.push(.NoKey { denied: true }); return } } }
-            out.push(.Began { attempt: connect(dest.server, held, a.plan(), a.settings.privacy.delay) })
+        .Connect { place } => {
+            if place >= a.stream.places.len() { return }
+            let id = a.stream.places[place].id.clone()
+            let to = [x.server.clone() for x in a.settings.destinations if x.id == id]
+            if to.is_empty() { out.push(.NoKey { place, denied: false }); return }
+            if !held.any({ h => h.id == id }) {
+                let key = try { read_key(id)? } catch { ui.desktop.CredentialError.NotFound => { out.push(.NoKey { place, denied: false }); return }, _ => { out.push(.NoKey { place, denied: true }); return } }
+                held.push(Held { id: id.clone(), key: move key })
+            }
+            for h in held { if h.id == id { out.push(.Began { place, attempt: connect(place, to[0], h.key, a.plan(), a.stream.places[place].stream.delay.to_i32()) }) } }
         }
-        .Hangup => Native.unpublish()
+        .Hangup { place } => Native.unpublish(place.to_i32())
         .Ask { what } => Native.permission_ask(what)
         .AccessSettings { what } => Native.permission_settings(what)
         .ListSources => Native.sources_refresh()
         .OpenPage { url } => { try { ui.desktop.open_url(url)? } catch { _ => out.push(.Trouble { text: "The page couldn't be opened. It is $url", fix: .None }) } }
         .Save => { try { save_settings(a.settings)? } catch { std.sys.IoError { .. } => out.push(.Trouble { text: "Your settings couldn't be saved. Check that your disk isn't full.", fix: .None }) } }
-        .SaveKey { id, secret } => { try { save_key(id, secret)? } catch { _ => out.push(.Trouble { text: "The stream key couldn't be saved in the Keychain.", fix: .EditKey }) } }
+        .SaveKey { id, secret } => { forget(mut held, id); try { save_key(id, secret)? } catch { _ => out.push(.Trouble { text: "The stream key couldn't be saved in the Keychain.", fix: .EditKey }) } }
         .ForgetKey { id } => { try { forget_key(id)? } catch { _ => out.push(.Trouble { text: "The stream key is still in the Keychain. Remove it in Keychain Access.", fix: .None }) } }
         .CheckKey { id } => { let found = try { let _ = read_key(id)?; true } catch { _ => false }; out.push(.KeyKnown { id, found }) }
+        .Tell { text } => out.push(.Trouble { text, fix: .None })
         .Front => Native.front()
         .Relaunch => Native.relaunch()
         .Shortcut | .Quit => {}

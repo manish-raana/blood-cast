@@ -18,7 +18,8 @@ native/  Swift  capture, GPU drawing, encoding, recording, RTMP, menu bar item
 | App state and every reaction to an event | Blood | `app/app.blood` |
 | Smart zoom, cursor smoothing, focus, webcam moves, layouts | Blood | `motion/director.blood`, `motion/layout.blood`, `motion/math.blood` |
 | Which key combinations may be shown | Blood | `motion/shortcut.blood` |
-| Stream lifecycle, reconnecting, giving up | Blood | `core/stream.blood` |
+| Each connection's lifecycle, reconnecting, giving up | Blood | `core/stream.blood` |
+| Several destinations as one broadcast | Blood | `core/broadcast.blood` |
 | Connection health and statistics shown | Blood | `core/health.blood`, `core/format.blood` |
 | Destinations, settings, effects, checks | Blood | `core/destination.blood`, `core/settings.blood`, `core/effects.blood` |
 | Stream keys in the Keychain | Blood | `app/store.blood`, with Blood's `ui.desktop.CredentialHost` |
@@ -31,17 +32,18 @@ native/  Swift  capture, GPU drawing, encoding, recording, RTMP, menu bar item
 | H.264 and AAC encoding | Swift | `VideoEncoder.swift`, `Sound.swift`: VideoToolbox, Audio Toolbox |
 | Recording and its data file | Swift | `Recorder.swift`: AVAssetWriter, without encoding again |
 | Holding packets back for the privacy delay | Swift | `DelayLine.swift` |
+| Which packets each destination gets | Swift | `Outlet.swift` |
 | RTMP and RTMPS | Swift | `Publisher.swift`: HaishinKit 2.3.3 |
 | Menu bar item, clicks in the title bar | Swift | `Host.swift` |
 
-About 3,800 lines are Blood and 2,900 are Swift, without tests.
+About 4,100 lines are Blood and 3,000 are Swift, without tests.
 
 Why Swift at all: Blood 0.0.23 has no capture, no encoders, no menu bar items and no audited TLS. Keychain access did not
 need it, because Blood has that. [docs/BLOOD.md](docs/BLOOD.md) lists every gap and its workaround.
 
 ## The two boundaries
 
-**App to media library.** `native/Sources/CBloodCast/include/bloodcast_media.h` is the whole interface: 41 C functions, and
+**App to media library.** `native/Sources/CBloodCast/include/bloodcast_media.h` is the whole interface: 42 C functions, and
 structs for settings and measurements. Blood declares them once, as the service `Native` in `app/native.blood`.
 
 - Calls return at once. Slow work runs on native queues.
@@ -74,15 +76,23 @@ A timer at the stream's frame rate runs these steps. A still screen therefore st
 4. **Privacy.** Before the drawing starts, privacy mode takes the screen, webcam and shortcut out of the list and puts the
    privacy screen in. It comes last, so no effect can undo it.
 5. **Preview and encode** the same finished picture. If nothing has to be drawn, the captured buffer is used without a copy.
-6. **Distribute.** One encoder feeds both the connection and the recording. A stream waits for the next keyframe; joining or
+6. **Distribute.** One encoder feeds every destination and the recording. Each destination begins with a keyframe; joining or
    leaving never restarts the encoder.
 
 Pictures stay on the GPU from capture to encoder. The engine doesn't wait for the GPU: up to about an eighth of a second of
 pictures may be in the works while another app keeps it busy. They are always sent in order. When something must
 vanish, because of privacy mode, a protected app or a lost source, the unfinished ones are thrown away.
 
-If the network can't keep up, pictures are skipped before encoding, so the delay doesn't grow. While recording, the
-connection skips to a later keyframe instead and the recording keeps everything.
+If the network can't keep up, pictures are skipped before encoding, so the delay doesn't grow. While recording, or with several
+destinations, only the slow connection skips to a later keyframe. The recording and the others keep everything.
+
+## Several destinations
+
+A `Broadcast` holds one `Stream` for each destination, up to four, and each has its own slot in the media library. They share
+the picture, encoder and privacy delay, and nothing after that. The broadcast is live while any of them is, and over when all have ended or
+been given up. One that failed can be tried again while the others are live.
+
+The bitrate and keyframe interval are the lowest that any of the services takes, and stay the same until Stop.
 
 ## Smart zoom
 
@@ -121,7 +131,8 @@ can't start, the stream doesn't start either.
 | What happens to the held seconds | |
 |---|---|
 | Stop, or quitting | Discarded at once. Stop means that nothing more goes out |
-| The connection is lost | Discarded. The next connection begins with an empty delay, so viewers wait those seconds again |
+| The last connection is lost | Discarded. The next connection begins with an empty delay, so viewers wait those seconds again |
+| One of several is lost | Nothing changes for the others. When it is back, it joins what leaves the delay then |
 | A recording runs | It isn't delayed, stays on this Mac, and keeps the seconds that viewers never got |
 | The network is too slow | Pictures are skipped up to a later keyframe when they leave, not before encoding |
 
@@ -135,7 +146,7 @@ left out until the next stream or recording. Zoom, privacy mode and protected ap
 
 ## Privacy rules
 
-- The stream key is read from the Keychain at Start and held in memory only while a stream is on.
+- The stream keys are read from the Keychain at Start and held in memory only while a stream is on.
 - A lost or hidden source shows the privacy screen. There is no code path that picks another source.
 - **Protected apps** are left out by macOS itself: with at least one, a display is captured through a list of the apps that
   *may* be seen, so an app that opens later isn't in it until BloodCast has checked it. Until a changed list is in force, viewers
@@ -150,6 +161,8 @@ What it can't do: recall what was already sent (the privacy delay only adds a fe
 secrets in a shared window, or tell a private browser window from a normal one. See [PROGRESS.md](PROGRESS.md).
 
 ## Stream states
+
+Each destination goes through these by itself.
 
 ```
 Idle ─start─> Connecting ──> Live ──connection lost──> Waiting ──> Reconnecting ──> Live

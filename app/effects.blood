@@ -83,6 +83,7 @@ priv fn effects_menu(a: App, mut v: ui.View<Msg>) {
         v.row("modes", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, pad: sides(8.0, 0.0) }) { mut v =>
             segments(mut v, "mode", ["Clicks", "Cursor", "Code"], match e.mode { .Click => 0, .Follow => 1, .Developer => 2 }, LINE_W - 16.0, { i => .Effects { to: cast.Effects { mode: if i == 0 { .Click } else if i == 1 { .Follow } else { .Developer }, ..e.clone() } } })
         }
+        if e.mode == .Developer && a.access.caret != 1i32 { onward(mut v, "caret", "Follow the text cursor", "Needs Accessibility", LINE_W, .AskCaret) }
         dial(mut v, "scale", "Zoom", "${decimal(e.scale, 1)}×", e.scale, 1.2, 3.0, 0.1, { x => .Sliding { to: cast.Effects { scale: x, ..e.clone() } } })
     }
     rule(mut v, "r1")
@@ -91,7 +92,7 @@ priv fn effects_menu(a: App, mut v: ui.View<Msg>) {
         segments(mut v, "style", ["Native", "Smooth", "Large", "Spotlight"], at, 256.0, { i => .Effects { to: cast.Effects { cursor: if i == 0 { .Native } else if i == 1 { .Smooth } else if i == 2 { .Presentation } else { .Spotlight }, ..e.clone() } } })
     }
     switch_row(mut v, "ripple", "Show clicks", LINE_W, e.ripple, .Effects { to: cast.Effects { ripple: !e.ripple, ..e.clone() } })
-    switch_row(mut v, "keys", "Show keyboard shortcuts", LINE_W, e.keys, .Effects { to: cast.Effects { keys: !e.keys, ..e.clone() } })
+    switch_row(mut v, "keys", "Show keyboard shortcuts", LINE_W, a.shows_keys(), .KeysOnOff)
     rule(mut v, "r2")
     named(mut v, "layout", "Layout") { mut v =>
         for l in cast.LAYOUTS { layout_button(mut v, l, l == e.layout, .Effects { to: cast.Effects { layout: l, ..e.clone() } }) }

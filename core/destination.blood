@@ -37,13 +37,14 @@ pub fn Platform.key_page(p: Platform) -> Option<str> {
     }
 }
 
-/// What still has to happen on the service's own page for viewers to see the stream.
-pub fn Platform.after_start(p: Platform) -> Option<str> {
-    match p {
-        .X => .Some("X is receiving your video. Press Go Live in X Live Studio to be public.")
-        .YouTube => .Some("YouTube is receiving your video. Check in YouTube Studio that it's public.")
-        _ => .None
-    }
+/// What still has to happen on the services' own pages for viewers to see the stream.
+pub fn after_start(on: [Platform]) -> Option<str> {
+    let x = on.any({ p => p == .X })
+    let tube = on.any({ p => p == .YouTube })
+    if x && tube { return .Some("X and YouTube are receiving your video. Press Go Live in X Live Studio, and check in YouTube Studio that it's public.") }
+    if x { return .Some("X is receiving your video. Press Go Live in X Live Studio to be public.") }
+    if tube { return .Some("YouTube is receiving your video. Check in YouTube Studio that it's public.") }
+    .None
 }
 
 pub fn Destination.title(d: Destination) -> str { if d.name.trim().is_empty() { d.platform.label() } else { d.name.trim() } }

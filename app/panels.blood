@@ -105,24 +105,78 @@ priv fn mic_menu(a: App, mut v: ui.View<Msg>) {
 }
 
 priv fn qualities(a: App, mut v: ui.View<Msg>) {
-    let p = (a.settings.destination() ?? cast.Destination { platform: .Custom }).platform
-    for q in cast.QUALITIES { choice(mut v, q.label(), q.label(), cast.bitrate(cast.plan_for(p, q).video_kbps.to_u32()), 218.0, q == a.settings.quality, .PickQuality { quality: q }) }
+    let to = [d.platform for d in a.settings.targets()]
+    for q in cast.QUALITIES { choice(mut v, q.label(), q.label(), cast.bitrate(cast.plan_for_all(to, q).video_kbps.to_u32()), 218.0, q == a.settings.quality, .PickQuality { quality: q }) }
 }
 
+/// Where the stream goes. While one is on, how each connection is doing.
 priv fn destinations(a: App, mut v: ui.View<Msg>) {
+    if a.stream.is_busy() { places(a, mut v); return }
+    let to = a.settings.targets().len()
     for i in 0..a.settings.destinations.len() {
         let d = a.settings.destinations[i]
         v.row("row$i", ui.Box { align: .Center, h: .Fixed { pt: 32.0 } }) { mut v =>
             let title = d.title()
-            choice(mut v, "pick", title, if title == d.platform.label() { "" } else { d.platform.label() }, 216.0, d.id == a.settings.chosen, .PickDestination { id: d.id.clone() })
+            let on = a.settings.goes_to(d.id)
+            let w = 216.0
+            pressable(mut v, "pick", "Stream to $title, ${on_off(on)}", w, 32.0, surface(.Bare, true), .PickDestination { id: d.id.clone() }) { mut v =>
+                v.row("face", ui.Box { gap: 8.0, align: .Center, pad: sides(8.0, 0.0), ..ui.Box.fixed(w, 32.0) }) { mut v =>
+                    // A filled box says that more than one can be chosen.
+                    symbol(mut v, "box", if on { "checkmark.square.fill" } else { "square" }, 13.0, if on { INK } else { DIM })
+                    let detail = if title == d.platform.label() { "" } else { d.platform.label() }
+                    let small = v.measure_text(detail, font(12.0, REGULAR))
+                    fitted(mut v, "label", title, w - 60.0 - small, 13.0, REGULAR, INK)
+                    push(mut v, "push")
+                    if !detail.is_empty() { say(mut v, "detail", detail, 12.0, REGULAR, DIM) }
+                }
+            }
             icon_button(mut v, "edit", "pencil", "Edit $title", 30.0, 12.0, DIM, .Bare, .EditDestination { id: d.id.clone() })
         }
     }
+    if to > 1 { about(mut v, "$to destinations need about ${cast.bitrate(a.plan().upload(to))} of upload. All get the same picture.") }
     rule(mut v, "rule")
     pressable(mut v, "new", "Add destination", 248.0, 32.0, surface(.Bare, true), .NewDestination) { mut v =>
         v.row("face", ui.Box { gap: 8.0, align: .Center, pad: sides(8.0, 0.0), ..ui.Box.fixed(248.0, 32.0) }) { mut v =>
             symbol(mut v, "icon", "plus", 10.0, INK)
             say(mut v, "text", "Add Destination…", 13.0, REGULAR, INK)
+        }
+    }
+}
+priv fn about(mut v: ui.View<Msg>, text: str) {
+    v.col("about", ui.Box { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0 } }) { mut v => v.text_box("text", text, .Fill, .Hug, ink(mut v, 12.0, REGULAR, DIM)) }
+}
+
+/// Every destination of the stream that is on, as its own connection reports it.
+priv fn places(a: App, mut v: ui.View<Msg>) {
+    let failed = false
+    for i in 0..a.stream.places.len() {
+        let p = a.stream.places[i]
+        let kbps = if i < a.links.len() { a.links[i].bitrate_kbps } else { 0u32 }
+        let (color, state) = match p.stream.phase {
+            .Live => (match p.monitor.health(a.plan().video_kbps) { .Good => GREEN, _ => ORANGE }, cast.bitrate(kbps))
+            .Connecting { .. } => (DIM, "Connecting")
+            .Waiting { at } => (ORANGE, "Next try in ${std.num.max(at - a.now, 0.0).to_u64() + 1} s")
+            .Reconnecting { .. } => (ORANGE, "Reconnecting")
+            _ => (RED, "Not connected")
+        }
+        let gone = p.stream.phase is .Failed { .. }
+        if gone { failed = true }
+        v.row("row$i", ui.Box { align: .Center, h: .Fixed { pt: 32.0 } }) { mut v =>
+            v.row("face", ui.Box { gap: 9.0, align: .Center, pad: sides(8.0, 0.0), ..ui.Box.fixed(if gone { 216.0 } else { 248.0 }, 32.0) }) { mut v =>
+                dot(mut v, "dot", color, 7.0)
+                fitted(mut v, "label", p.title, 100.0, 13.0, REGULAR, INK)
+                push(mut v, "push")
+                say(mut v, "state", state, 12.0, if p.stream.is_live() { DIGITS } else { REGULAR }, DIM)
+            }
+            if gone { icon_button(mut v, "edit", "pencil", "Edit ${p.title}", 30.0, 12.0, DIM, .Bare, .EditDestination { id: p.id.clone() }) }
+        }
+    }
+    if !failed { return }
+    rule(mut v, "rule")
+    pressable(mut v, "again", "Try the failed destinations again", 248.0, 32.0, surface(.Bare, true), .Retry) { mut v =>
+        v.row("face", ui.Box { gap: 8.0, align: .Center, pad: sides(8.0, 0.0), ..ui.Box.fixed(248.0, 32.0) }) { mut v =>
+            symbol(mut v, "icon", "arrow.clockwise", 11.0, INK)
+            say(mut v, "text", "Try Again", 13.0, REGULAR, INK)
         }
     }
 }
@@ -153,7 +207,7 @@ priv fn edit(a: App, mut v: ui.View<Msg>) {
         else if !f.server.value.trim().is_empty() && !cast.is_encrypted(f.server.value) { v.text_box("plain", "rtmp:// isn't encrypted. Use rtmps:// if the service offers it.", .Fill, .Hug, ink(mut v, 12.0, REGULAR, ORANGE)) }
         else if f.platform == .X { v.text_box("about", "In X Live Studio, add an RTMP source and copy its URL and key. After you start here, press Go Live there.", .Fill, .Hug, ink(mut v, 12.0, REGULAR, DIM)) }
         v.row("actions", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
-            if known { icon_button(mut v, "remove", "trash", "Delete this destination", 32.0, 13.0, DIM, .Bare, .RemoveDestination) }
+            if known && !a.stream.is_busy() { icon_button(mut v, "remove", "trash", "Delete this destination", 32.0, 13.0, DIM, .Bare, .RemoveDestination) }
             if f.platform.key_page() is .Some(_) { button(mut v, "help", "Find My Key", .Hug, 32.0, .Bare, true, .KeyPage) }
             push(mut v, "push")
             button(mut v, "cancel", "Cancel", .Hug, 32.0, .Bare, true, .Open { panel: .None })

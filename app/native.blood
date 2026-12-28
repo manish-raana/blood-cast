@@ -2,24 +2,31 @@
 /// down in `native/Sources/CBloodCast/include/bloodcast_media.h`.
 namespace bloodcast
 
-/// Everything the media engine reports, in the C struct's order.
+/// One destination's connection, in the C struct's order.
 @repr(C)
-@derive(Copy, Show)
-pub struct Snapshot {
+@derive(Copy, Eq, Show)
+pub struct Link {
     bytes_out: u64 = 0
     frames_sent: u64 = 0
     frames_dropped: u64 = 0
     queue_bytes: u64 = 0
+    state: i32 = 0i32
+    error: i32 = 0i32
+    attempt: u32 = 0u32
+    bitrate_kbps: u32 = 0u32
+    stalled_ms: u32 = 0u32
+}
+
+/// Everything else the media engine reports, in the C struct's order.
+@repr(C)
+@derive(Copy, Show)
+pub struct Snapshot {
+    frames_dropped: u64 = 0
     capture: i32 = 0i32
     source_w: i32 = 0i32
     source_h: i32 = 0i32
     camera: i32 = 0i32
     mic: i32 = 0i32
-    link: i32 = 0i32
-    link_error: i32 = 0i32
-    link_attempt: u32 = 0u32
-    bitrate_kbps: u32 = 0u32
-    stalled_ms: u32 = 0u32
     sources_rev: u32 = 0u32
     devices_rev: u32 = 0u32
     mic_level: f32 = 0.0
@@ -61,6 +68,7 @@ pub extern service Native {
     fn wake_fd() -> i32 = "bc_wake_fd"
     fn wake_clear() = "bc_wake_clear"
     fn snapshot(mut out: Snapshot) = "bc_snapshot"
+    fn link(slot: i32, mut out: Link) = "bc_link"
     fn permission(what: i32) -> i32 = "bc_permission"
     fn permission_ask(what: i32) = "bc_permission_ask"
     fn permission_settings(what: i32) = "bc_permission_settings"
@@ -82,8 +90,8 @@ pub extern service Native {
     fn discard() = "bc_discard"
     fn protect(ids: [u8]) = "bc_protect"
     fn preview_take() -> u64 = "bc_preview_take"
-    fn publish(url: [u8], key: [u8], video_kbps: i32, audio_kbps: i32, keyframe: i32, delay: f64) -> u32 = "bc_publish"
-    fn unpublish() = "bc_unpublish"
+    fn publish(slot: i32, url: [u8], key: [u8], video_kbps: i32, audio_kbps: i32, keyframe: i32, delay: f64) -> u32 = "bc_publish"
+    fn unpublish(slot: i32) = "bc_unpublish"
     fn record(path: [u8], video_kbps: i32, audio_kbps: i32, notes: i32) = "bc_record"
     fn record_stop() = "bc_record_stop"
     fn record_path(mut out: [u8]) -> u64 = "bc_record_path"
@@ -111,7 +119,7 @@ pub const DENIED: i32 = 5i32
 /// The shared window or app is hidden, minimised or closed, and may come back.
 pub const AWAY: i32 = 6i32
 
-/// `Snapshot.link`.
+/// `Link.state`.
 pub const LINK_UP: i32 = 2i32
 pub const LINK_FAILED: i32 = 3i32
 
@@ -165,6 +173,13 @@ pub fn look() -> Snapshot needs { Native } {
     s
 }
 
+/// The connections in use, one for each of a broadcast's places.
+pub fn look_links(places: u64) -> Vec<Link> needs { Native } {
+    let all: Vec<Link> = []
+    for i in 0..places { let l = Link {}; Native.link(i.to_i32(), mut l); all.push(l) }
+    all
+}
+
 pub fn read_sources() -> Vec<Source> needs { Native } {
     let none: Vec<u8> = []
     let buf = Vec.filled<u8>(Native.sources(mut none), 0u8)
@@ -195,15 +210,15 @@ pub fn fault_of(code: i32) -> cast.Fault {
     }
 }
 
-/// Starts one connection attempt with `plan`'s encoding, held back by `delay` seconds.
-pub fn connect(server: str, key: str, plan: cast.Plan, delay: i32) -> u32 needs { Native } {
-    Native.publish(std.bytes.of_str(server.trim()), std.bytes.of_str(key.trim()), plan.video_kbps, plan.audio_kbps, plan.keyframe, delay.to_f64())
+/// Starts one connection attempt for a broadcast's place, with `plan`'s encoding, held back by `delay` seconds.
+pub fn connect(place: u64, server: str, key: str, plan: cast.Plan, delay: i32) -> u32 needs { Native } {
+    Native.publish(place.to_i32(), std.bytes.of_str(server.trim()), std.bytes.of_str(key.trim()), plan.video_kbps, plan.audio_kbps, plan.keyframe, delay.to_f64())
 }
 
-/// Tells the stream what the connection has done since `before`.
-pub fn link_event(before: Snapshot, now: Snapshot) -> Option<cast.Event> {
-    if before.link == now.link && before.link_attempt == now.link_attempt { return .None }
-    if now.link == LINK_UP { return .Some(.Published { attempt: now.link_attempt }) }
-    if now.link == LINK_FAILED { return .Some(.Broke { attempt: now.link_attempt, why: fault_of(now.link_error) }) }
+/// Tells a stream what its connection has done since `before`.
+pub fn link_event(before: Link, now: Link) -> Option<cast.Event> {
+    if before.state == now.state && before.attempt == now.attempt { return .None }
+    if now.state == LINK_UP { return .Some(.Published { attempt: now.attempt }) }
+    if now.state == LINK_FAILED { return .Some(.Broke { attempt: now.attempt, why: fault_of(now.error) }) }
     .None
 }

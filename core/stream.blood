@@ -20,6 +20,9 @@ pub enum Fault {
     /// The server's certificate can't be trusted.
     Untrusted
     Address
+    /// There is no stream key for the destination, or the Keychain didn't hand it over.
+    NoKey
+    KeyLocked
 }
 
 /// Whether the same attempt could work a moment later.

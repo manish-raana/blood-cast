@@ -6,7 +6,7 @@ import AVFoundation
 /// which they were captured and just leave later. Discarded time is filled with the privacy card and
 /// with silence of the same length, on the same beat, so a player never sees a gap.
 ///
-/// One line serves one connection. When that ends, whatever is still in here is gone.
+/// One line serves all destinations. When the last connection ends, whatever is still in here is gone.
 final class DelayLine: @unchecked Sendable {
     private struct Picture { let time: Double, sample: CMSampleBuffer, key: Bool }
     /// The pictures that replace discarded ones: when each is due, how many were asked of the
@@ -14,10 +14,11 @@ final class DelayLine: @unchecked Sendable {
     private struct Fill { let times: [Double]; var asked = 0, back = 0, lost = false }
 
     private let queue = DispatchQueue(label: "bloodcast.delay", qos: .userInteractive)
-    private let delay: Double, step: Double, fps: Int, most: Int, silence: AVAudioCompressedBuffer
+    private let delay: Double, step: Double, fps: Int, silence: AVAudioCompressedBuffer
     private let beat = 1024 / soundRate
-    private let publisher: Publisher
-    private let count: (_ sent: Int, _ dropped: Int) -> Void
+    private let outlets: [Outlet]
+    /// Told about a card that the encoder lost.
+    private let onLost: () -> Void
 
     /// Counts the discards. A packet that was begun before the newest one isn't let in. It changes
     /// only inside `discard`, on the engine's queue, where it is also read.
@@ -32,15 +33,12 @@ final class DelayLine: @unchecked Sendable {
     private var waiting = false, quiet = true, soundFrom = -Double.infinity
     private var fill: Fill?, card: CVPixelBuffer?
     private var cover: VideoEncoder?, covered: Int64 = 0
-    private var skipping = false
 
-    init?(delay: Double, fps: Int, videoKbps: Int, soundKbps: Int, publisher: Publisher, count: @escaping (_ sent: Int, _ dropped: Int) -> Void) {
+    init?(delay: Double, fps: Int, soundKbps: Int, outlets: [Outlet], onLost: @escaping () -> Void) {
         guard let s = Sound.silence(kbps: soundKbps) else { return nil }
         silence = s
         self.delay = delay; self.fps = fps; step = 1 / Double(fps)
-        // A second and a half of video, as without a delay.
-        most = videoKbps * 1000 / 8 * 3 / 2
-        self.publisher = publisher; self.count = count
+        self.outlets = outlets; self.onLost = onLost
         let t = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
         t.schedule(deadline: .now(), repeating: .milliseconds(10), leeway: .milliseconds(2))
         t.setEventHandler { [weak self] in self?.turn() }
@@ -116,7 +114,7 @@ final class DelayLine: @unchecked Sendable {
             else if let s {
                 sounds.removeFirst()
                 lastSound = s.time
-                publisher.send(.sound(s.packet, s.time), bytes: Int(s.packet.byteLength))
+                for o in outlets { o.sound(s.packet, at: s.time) }
             } else { return }
         }
     }
@@ -135,12 +133,8 @@ final class DelayLine: @unchecked Sendable {
         if fill != nil { covers.removeFirst() } else { pictures.removeFirst() }
         if let f = fill, f.back == f.times.count, covers.isEmpty { fill = nil }
         lastPicture = p.time
-        // A network that can't keep up skips to a later keyframe, so what arrives can be decoded.
-        let queued = publisher.report.queued
-        if skipping, p.key, queued < most / 3 { skipping = false } else if queued > most { skipping = true }
-        guard !skipping, let s = p.sample.retimed(CMTime(seconds: p.time, preferredTimescale: 90000)) else { count(0, 1); return }
-        publisher.send(.video(s), bytes: s.totalSampleSize)
-        count(1, 0)
+        guard let s = p.sample.retimed(CMTime(seconds: p.time, preferredTimescale: 90000)) else { onLost(); return }
+        for o in outlets { o.video(s, key: p.key, at: p.time, whole: false) }
     }
 
     // MARK: Filling
@@ -164,7 +158,7 @@ final class DelayLine: @unchecked Sendable {
         guard m == mark, fill != nil else { return }
         fill?.back += 1
         if let s { covers.append(Picture(time: time, sample: s, key: s.isKey)) } else {
-            count(0, 1)
+            onLost()
             if key { fill?.lost = true }
             if let f = fill, f.back == f.times.count, covers.isEmpty { fill = nil }
         }

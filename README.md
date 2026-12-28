@@ -5,7 +5,8 @@
 BloodCast is a small, native Mac app for livestreaming your screen. When you click, viewers glide in on what you're doing, and back
 out when you're done. It happens live, while you stream. Your own screen stays as it is.
 
-Choose what to share, press **Start Streaming**, and it goes to X, YouTube, Twitch or any RTMP server. Or just record it to your Mac.
+Choose what to share, press **Start Streaming**, and it goes to X, YouTube, Twitch or any RTMP server,
+or to several of them at once. Or just record it to your Mac.
 
 **macOS 15 or later · Apple silicon · MIT license · written in [Blood](https://blood-lang.org/) and Swift**
 
@@ -14,7 +15,7 @@ Choose what to share, press **Start Streaming**, and it goes to X, YouTube, Twit
 *Recorded with BloodCast. The window is a demo and its two clicks are scripted. The zoom, cursor and background are the app's own.*
 
 > [!NOTE]
-> **This is an early version, 0.2.0.** It has been tested with servers on the same Mac, but not yet with a real X,
+> **This is an early version, 0.3.0.** It has been tested with servers on the same Mac, but not yet with a real X,
 > YouTube or Twitch account. [PROGRESS.md](PROGRESS.md) lists what has been checked and what hasn't.
 
 ## What it does
@@ -29,6 +30,9 @@ vertical video, and you can switch between most of them while live.
 **Shows your shortcuts.** Presses like ⌘C can appear on screen. The overlay leaves out everything you simply type.
 
 **Records too.** Save an MP4 or MOV while you stream, or without streaming at all.
+
+**Goes to several places at once.** Tick up to four destinations and start them all with one button. If one connection drops, the
+others carry on while it reconnects.
 
 **Keeps going.** It reconnects by itself, and shows real numbers: time, bitrate, health and dropped frames.
 
@@ -47,7 +51,7 @@ vertical video, and you can switch between most of them while live.
   hasn't gone out yet.
 - **Your key stays yours.** Stream keys are kept in the macOS Keychain, never in a settings file or a log.
 
-No account, no cloud, no tracking. BloodCast connects only to the server you enter.
+No account, no cloud, no tracking. BloodCast connects only to the servers you enter.
 
 It can't spot passwords or other secrets for you, and nothing can call back what viewers have already received.
 
@@ -73,6 +77,10 @@ open build/BloodCast.app
 2. **Add a destination.** Pick the service, press **Find My Key**, and paste the server URL and stream key.
 3. Press **Start Streaming.**
 
+**Streaming to several places?** Add each one, then tick them in the destination list. Everyone gets the same picture, at the bitrate
+the most limited service takes. Each destination needs its own share of your upload: X, YouTube and Twitch together at 1080p30 need
+about 18 Mbps. Check that the services allow streaming elsewhere at the same time. Some accounts and contracts don't.
+
 **On X there is one more step.** LIVE in BloodCast means that X is receiving your video. Your followers may not see it until you press
 **Go Live** in X Live Studio.
 
@@ -90,6 +98,9 @@ Measured on an M5 Pro, sharing a display at 1080p30 with zoom, background, drawn
 | Open, nothing shared | 0.3% | 59 MB |
 | Preview | 7% | 243 MB |
 | Streaming, with preview | 11% | 259 MB |
+
+More destinations cost upload speed, not work for your Mac: the picture is encoded once. Without a window, three took the same CPU
+and memory as one.
 
 The app is 4.6 MB. An M1 MacBook Air hasn't been measured yet.
 

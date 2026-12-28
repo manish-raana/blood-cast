@@ -129,7 +129,7 @@ test "settings survive a round trip and never hold a key" {
 test "damaged or old settings still open" {
     assert read_settings("") == Settings {}
     assert read_settings("{\"quality\":\"Nope\"}") == Settings {}
-    assert read_settings("{\"chosen\":\"gone\"}").chosen == ""
+    assert read_settings("{\"chosen\":\"gone\"}").live_to.is_empty() && read_settings("{\"live_to\":[\"gone\"]}").live_to.is_empty()
     assert read_settings("{\"shortcut\":{\"key\":\"P\",\"control\":false,\"option\":false}}").shortcut == Shortcut {}
     // A setting from a newer version doesn't lose the rest.
     assert read_settings("{\"mic\":\"usb\",\"later\":3}").mic == "usb"
@@ -137,17 +137,52 @@ test "damaged or old settings still open" {
 
 test "destinations can be added, edited, chosen and removed" {
     let s = Settings {}
-    assert s.destination() is .None && s.next_id() == "destination-1"
+    assert s.targets().is_empty() && s.next_id() == "destination-1"
     s.put(Destination { id: "destination-1", platform: .YouTube })
     s.put(Destination { id: "destination-2", platform: .X, name: " Work " })
-    assert s.chosen == "destination-2" && s.next_id() == "destination-3"
-    assert (s.destination() ?? Destination {}).title() == "Work"
+    assert [d.title() for d in s.targets()] == ["YouTube", "Work"] && s.next_id() == "destination-3"
+    assert s.toggle("destination-1") && [d.id.clone() for d in s.targets()] == ["destination-2"]
+    // Editing one doesn't choose it.
     s.put(Destination { id: "destination-1", platform: .Twitch })
-    assert s.destinations.len() == 2 && s.destinations[0].platform == .Twitch && s.destinations[0].title() == "Twitch"
-    s.remove("destination-1")
-    assert s.chosen == "destination-2" && s.next_id() == "destination-1"
+    assert s.destinations.len() == 2 && s.destinations[0].title() == "Twitch" && !s.goes_to("destination-1")
+    // One always stays, and what doesn't exist can't be chosen.
+    assert !s.toggle("destination-2") && !s.toggle("gone") && s.live_to == ["destination-2"]
     s.remove("destination-2")
-    assert s.chosen == "" && s.destination() is .None
+    assert s.live_to == ["destination-1"] && s.next_id() == "destination-2"
+    s.remove("destination-1")
+    assert s.live_to.is_empty() && s.targets().is_empty()
+}
+
+test "a broadcast never goes to more places than there are connections" {
+    let s = Settings {}
+    for i in 1..=6 { s.put(Destination { id: "d$i" }) }
+    assert s.live_to.len() == MAX_PLACES && !s.toggle("d6") && s.toggle("d1") && s.toggle("d6")
+    let many = Settings { destinations: s.destinations.clone(), live_to: ["d1", "d2", "d3", "d4", "d5", "d6", "d1"] }
+    assert read_settings(std.json.encode(many)).live_to == ["d1", "d2", "d3", "d4"]
+}
+
+test "the one destination chosen in version 0.2 is still chosen, and only that one" {
+    let old = "{\"destinations\":[{\"id\":\"destination-1\",\"platform\":\"X\",\"name\":\"\",\"server\":\"\"},{\"id\":\"destination-2\",\"platform\":\"Twitch\",\"name\":\"\",\"server\":\"\"}],\"chosen\":\"destination-2\"}"
+    let s = read_settings(old)
+    assert s.live_to == ["destination-2"] && s.chosen.is_empty() && read_settings(std.json.encode(s)) == s
+}
+
+test "several services share what the most limited one accepts" {
+    for q in QUALITIES {
+        for p in PLATFORMS { assert plan_for_all([p], q) == plan_for(p, q) }
+        let all = plan_for_all([.X, .YouTube, .Twitch], q)
+        assert all == plan_for(.Twitch, q)
+        assert plan_for_all([.X, .YouTube], q).keyframe == 2i32
+        assert all.upload(3) == (all.video_kbps + 128i32).to_u32() * 3u32
+    }
+    assert plan_for_all([], .Hd720p30) == plan_for(.Custom, .Hd720p30)
+}
+
+test "every service that needs a step of its own is mentioned" {
+    assert after_start([.Twitch, .Custom]) is .None
+    assert after_start([.Twitch, .X]) is .Some(t) && t.contains("X Live Studio") && !t.contains("YouTube")
+    assert after_start([.YouTube, .X]) is .Some(u) && u.contains("X Live Studio") && u.contains("YouTube Studio")
+    assert list_of([]) == "" && list_of(["X"]) == "X" && list_of(["X", "YouTube"]) == "X and YouTube" && list_of(["X", "YouTube", "Twitch"]) == "X, YouTube and Twitch"
 }
 
 test "settings from the first version open with the new defaults" {

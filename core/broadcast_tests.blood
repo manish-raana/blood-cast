@@ -1,0 +1,71 @@
+namespace cast
+
+/// Two places, both live since 100.
+priv fn both() -> Broadcast {
+    let b = broadcast_to([Destination { id: "a", platform: .X }, Destination { id: "b", platform: .Twitch }], plan_for_all([.X, .Twitch], .Hd1080p30), 0.0)
+    for i in 0..2 {
+        assert b.step(i, .Start, 100.0) == .Some(.Connect)
+        b.step(i, .Began { attempt: 1u32 }, 100.0)
+        b.step(i, .Published { attempt: 1u32 }, 100.0)
+    }
+    b
+}
+
+test "nothing connects before it is started, and an empty broadcast is idle" {
+    let b = broadcast_to([Destination { id: "a" }], plan_for(.Custom, .Hd1080p30), 3.0)
+    assert !b.is_busy() && b.phase() == .Idle && b.places[0].stream.delay == 3.0
+    let none = Broadcast {}
+    assert !none.is_busy() && none.phase() == .Idle && none.elapsed(5.0) == 0.0 && none.step(0, .Start, 1.0) is .None
+}
+
+test "one lost connection leaves the others live and comes back by itself" {
+    let b = both()
+    assert b.live_count() == 2 && b.elapsed(130.0) == 30.0
+    assert b.step(1, .Broke { attempt: 1u32, why: .Dropped }, 130.0) == .Some(.Hangup)
+    assert b.is_live() && b.live_count() == 1 && !b.is_retrying() && b.phase() == .Live
+    assert b.places[0].stream.is_live() && b.places[1].stream.is_retrying()
+    assert b.step(0, .Tick { stalled: 0.0 }, 131.5) is .None
+    assert b.step(1, .Tick { stalled: 0.0 }, 131.5) == .Some(.Connect)
+    b.step(1, .Began { attempt: 2u32 }, 131.5)
+    b.step(1, .Published { attempt: 2u32 }, 132.0)
+    assert b.live_count() == 2 && b.elapsed(140.0) == 40.0
+}
+
+test "a place that is turned away ends alone, and the broadcast ends with the last one" {
+    let b = both()
+    b.step(0, .Broke { attempt: 1u32, why: .Dropped }, 102.0)
+    assert b.places[0].stream.phase == .Failed { why: .KeyRejected } && b.is_live() && b.is_busy()
+    b.step(1, .Broke { attempt: 1u32, why: .Untrusted }, 150.0)
+    assert !b.is_busy() && b.phase() is .Failed { .. } && b.elapsed(151.0) == 0.0
+}
+
+test "a place that failed can be started again while the others go on" {
+    let b = both()
+    b.places[0].stream = Stream { phase: .Failed { why: .NoKey }, attempt: 1u32 }
+    assert b.step(0, .Start, 120.0) == .Some(.Connect) && b.live_count() == 1
+    b.step(0, .Began { attempt: 5u32 }, 120.0)
+    b.step(0, .Published { attempt: 5u32 }, 121.0)
+    // The clock doesn't start again.
+    assert b.live_count() == 2 && b.elapsed(130.0) == 30.0
+}
+
+test "the sum shows what matters most" {
+    let b = broadcast_to([Destination { id: "a" }, Destination { id: "b" }], plan_for(.Custom, .Hd1080p30), 0.0)
+    b.step(0, .Start, 1.0)
+    b.step(1, .Start, 1.0)
+    b.places[0].stream = Stream { phase: .Failed { why: .Refused } }
+    assert b.phase() is .Connecting { .. } && b.is_busy()
+    b.places[1].stream = Stream { phase: .Waiting { at: 9.0 }, started: 2.0 }
+    assert b.phase() is .Waiting { .. } && b.is_retrying()
+}
+
+test "health is that of the worst live connection" {
+    let b = both()
+    for i in 0..2 { b.places[i].monitor.add(Sample { at: 100.0, sent: 0, dropped: 0, waiting: 0 }) }
+    assert b.health() == .Good
+    // Two seconds of unsent video on one of them.
+    b.places[1].monitor.add(Sample { at: 101.0, sent: 30, dropped: 0, waiting: 1500000 })
+    assert b.health() == .Poor
+    b.step(1, .Broke { attempt: 1u32, why: .Dropped }, 130.0)
+    assert b.health() == .Good
+}

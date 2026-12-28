@@ -39,17 +39,19 @@ pub struct Note { text: str, bad: bool = true, fix: Fix = .None }
 
 /// The button on a note.
 @derive(Copy, Eq, Show)
-pub enum Fix { None, Retry, EditKey, ScreenSettings, CameraSettings, MicSettings, ChooseSource, KeysSettings, ShowFile, Elsewhere }
+pub enum Fix { None, Retry, EditKey, ScreenSettings, CameraSettings, MicSettings, ChooseSource, KeysSettings, CaretSettings, PrivacyKeys, ShowFile, Elsewhere }
 
 pub fn Fix.label(f: Fix) -> str {
-    match f { .None => "", .Retry => "Try Again", .EditKey => "Edit Destination", .ScreenSettings | .CameraSettings | .MicSettings | .KeysSettings => "Open Settings", .ShowFile => "Show in Finder", .ChooseSource | .Elsewhere => "Choose Another" }
+    match f { .None => "", .Retry => "Try Again", .EditKey => "Edit Destination", .ScreenSettings | .CameraSettings | .MicSettings | .KeysSettings | .CaretSettings => "Open Settings", .PrivacyKeys => "Change", .ShowFile => "Show in Finder", .ChooseSource | .Elsewhere => "Choose Another" }
 }
 
 pub struct App {
     settings: cast.Settings = cast.Settings {}
-    stream: cast.Stream = cast.Stream {}
-    monitor: cast.Monitor = cast.Monitor {}
+    /// The broadcast that is on, or how the last one ended.
+    stream: cast.Broadcast = cast.Broadcast {}
     media: Snapshot = Snapshot {}
+    /// What the connections report, in the order of `stream.places`.
+    links: Vec<Link> = []
     access: Access = Access {}
     sources: Vec<Source> = []
     devices: Vec<Device> = []
@@ -60,6 +62,9 @@ pub struct App {
     /// Which kind of source the picker lists.
     kind: i32 = 1i32
     form: Form = Form {}
+    /// Turned on by the person, but macOS hasn't allowed it yet. It starts as soon as it may.
+    wants_camera: bool = false
+    wants_mic: bool = false
     /// Privacy mode: viewers see a card instead of the screen and camera.
     hidden: bool = false
     muted: bool = false
@@ -74,6 +79,8 @@ pub struct App {
     /// Shows measurements over the preview, for development.
     stats: bool = false
     note: Option<Note> = .None
+    /// The id of the destination that the note is about.
+    about: str = ""
     /// The next key press becomes the privacy shortcut.
     recording: bool = false
     /// Another app already has the shortcut.
@@ -109,8 +116,8 @@ pub enum Do {
     PickFolder
     ShowFile
     CameraEffects
-    Connect
-    Hangup
+    Connect { place: u64 }
+    Hangup { place: u64 }
     Ask { what: i32 }
     AccessSettings { what: i32 }
     ListSources
@@ -121,6 +128,8 @@ pub enum Do {
     ForgetKey { id: str }
     CheckKey { id: str }
     Front
+    /// Something the window has to say.
+    Tell { text: str }
     Relaunch
     Quit
 }
@@ -130,7 +139,7 @@ pub enum Msg {
     /// Time passed, or the media engine has news.
     Tick
     Sized { w: f32, h: f32 }
-    Media { now: Snapshot, at: f64 }
+    Media { now: Snapshot, links: Vec<Link>, at: f64 }
     Seen
     Listed { sources: Vec<Source> }
     Plugged { devices: Vec<Device> }
@@ -162,9 +171,11 @@ pub enum Msg {
     RemoveDestination
     KeyPage
     Start
-    Began { attempt: u32 }
+    Began { place: u64, attempt: u32 }
     /// The key couldn't be read when it was needed.
-    NoKey { denied: bool }
+    NoKey { place: u64, denied: bool }
+    /// Try the destinations again that failed. The others go on.
+    Retry
     /// Something outside the app failed.
     Trouble { text: str, fix: Fix }
     Stop
@@ -177,6 +188,7 @@ pub enum Msg {
     Effects { to: cast.Effects }
     Sliding { to: cast.Effects }
     AskCaret
+    KeysOnOff
     PickPicture
     PictureFile { path: str }
     BadPicture
@@ -208,6 +220,7 @@ pub fn begin(move settings: cast.Settings, access: Access) -> App {
     // A device that was on is only turned on again if macOS already allows it: launching never asks.
     if access.camera != 1i32 { a.settings.camera_on = false }
     if access.mic != 1i32 { a.settings.mic_on = false }
+    if access.keys != 1i32 { a.settings.effects.keys = false }
     a.message.set(a.settings.privacy.text)
     a.todo = [.Protect, .Canvas, .Motion, .Style, .Privacy, .ComputerSound, .Mute, .Shortcut]
     if needs_picture(a.settings.effects) { a.todo.push(.Picture) }
@@ -220,14 +233,28 @@ pub fn begin(move settings: cast.Settings, access: Access) -> App {
     a
 }
 
-pub fn App.plan(a: App) -> cast.Plan { cast.plan_for((a.settings.destination() ?? cast.Destination { platform: .Custom }).platform, a.settings.quality) }
+/// What to encode for everyone who is chosen. A running broadcast keeps its own.
+pub fn App.plan(a: App) -> cast.Plan {
+    if a.stream.is_busy() { if a.stream.plan is .Some(p) { return p } }
+    cast.plan_for_all([d.platform for d in a.settings.targets()], a.settings.quality)
+}
 pub fn App.is_recording(a: App) -> bool { a.media.record == RECORDING }
 /// Something goes on that quitting would end.
 pub fn App.is_busy(a: App) -> bool { a.stream.is_busy() || a.is_recording() }
 priv fn needs_picture(e: cast.Effects) -> bool { e.background == .Desktop || (e.background == .Picture && !e.picture.is_empty()) }
 pub fn App.has_source(a: App) -> bool { a.source.kind != NOTHING }
 pub fn App.can_start(a: App) -> bool { !a.stream.is_busy() && a.has_source() && a.media.capture < LOST }
-pub fn App.health(a: App) -> cast.Health { a.monitor.health(a.plan().video_kbps) }
+/// What goes out to all destinations together.
+pub fn App.sending(a: App) -> u32 {
+    let sum = 0u32
+    for l in a.links { sum += l.bitrate_kbps }
+    sum
+}
+pub fn App.dropped(a: App) -> u64 {
+    let sum = a.media.frames_dropped
+    for l in a.links { sum += l.frames_dropped }
+    sum
+}
 /// The microphone isn't heard: it is off, muted, or silenced by privacy mode.
 pub fn App.is_quiet(a: App) -> bool { !a.settings.mic_on || a.muted || (a.hidden && a.settings.private_mic_off) }
 
@@ -245,51 +272,84 @@ priv fn device(all: [Device], id: str, video: bool) -> str {
     ""
 }
 
+const HIDE_SOMETHING: str = "Privacy mode has to hide something, so the last one stays on."
+const NO_CAMERA: str = "BloodCast isn't allowed to use the camera."
+const NO_MIC: str = "BloodCast isn't allowed to use the microphone."
+/// Says that macOS keeps something from working. The switch may have been pressed in the menu bar, so the window comes up.
+priv fn blocked(mut a: App, text: str, fix: Fix) { warn(mut a, text, fix); a.window = true }
+/// Takes a note away once what it asked for has been settled.
+priv fn settle(mut a: App, fix: Fix) { if a.note is .Some(n) { if n.fix == fix { a.note = .None } } }
 priv fn warn(mut a: App, text: str, fix: Fix) { a.note = .Some(Note { text: text.clone(), fix }) }
 
-priv fn follow(mut a: App, o: Option<cast.Order>) {
-    match o {
-        .Some(.Connect) => a.todo.push(.Connect)
-        .Some(.Hangup) => a.todo.push(.Hangup)
+/// Feeds one place of the broadcast an event and tells the person what they need to know about the result.
+priv fn place_event(mut a: App, place: u64, e: cast.Event) {
+    if place >= a.stream.places.len() { return }
+    let before = a.stream.places[place].stream
+    let begun = a.stream.started > 0.0
+    match a.stream.step(place, e, a.now) {
+        .Some(.Connect) => a.todo.push(.Connect { place })
+        .Some(.Hangup) => a.todo.push(.Hangup { place })
         .None => {}
     }
-}
-
-/// Feeds the stream one event and tells the person what they need to know about the result.
-priv fn stream_event(mut a: App, e: cast.Event) {
-    let before = a.stream
-    let order = a.stream.step(e, a.now)
-    follow(mut a, order)
-    if a.stream.phase == before.phase { return }
-    match a.stream.phase {
+    let is = a.stream.places[place].stream
+    if is.phase == before.phase { return }
+    match is.phase {
         .Failed { why } => {
-            if a.with_stream { a.with_stream = false; a.todo.push(.StopRecord) }
-            let fix: Fix = match why { .KeyRejected | .Refused | .Address => .EditKey, _ => .Retry }
-            warn(mut a, fault_text(why), fix)
-            a.window = true
+            let over = !a.stream.is_busy()
+            if over && a.with_stream { a.with_stream = false; a.todo.push(.StopRecord) }
+            let fix: Fix = match why { .KeyRejected | .Refused | .Address | .NoKey => .EditKey, _ => .Retry }
+            let text = fault_text(why)
+            warn(mut a, if a.stream.places.len() > 1 { "${a.stream.places[place].title}: $text" } else { text }, fix)
+            a.about = a.stream.places[place].id.clone()
+            // While others are live, the window doesn't come up over what they show.
+            if over { a.window = true }
         }
         .Live => {
-            a.monitor = cast.Monitor {}
-            if before.started == 0.0 {
-                a.note = .None
-                if a.settings.recording.always && !a.is_recording() { a.with_stream = true; a.todo.push(.Record) }
-                if a.settings.destination() is .Some(d) { if d.platform.after_start() is .Some(text) { a.note = .Some(Note { text, bad: false }) } }
-            }
+            a.stream.places[place].monitor = cast.Monitor {}
+            if before.started > 0.0 { return }
+            if !begun && a.settings.recording.always && !a.is_recording() { a.with_stream = true; a.todo.push(.Record) }
+            // What went wrong with another one stays readable.
+            if a.stream.places.any({ p => p.stream.phase is .Failed { .. } }) { return }
+            let on = [p.platform for p in a.stream.places if p.stream.is_live()]
+            a.note = if cast.after_start(on) is .Some(text) { .Some(Note { text, bad: false }) } else { .None }
         }
         _ => {}
     }
+}
+
+/// Time passing, for every place.
+priv fn tick(mut a: App) {
+    for i in 0..a.stream.places.len() {
+        let stalled = if i < a.links.len() { a.links[i].stalled_ms.to_f64() / 1000.0 } else { 0.0 }
+        place_event(mut a, i, .Tick { stalled })
+    }
+}
+
+priv fn stop_stream(mut a: App) {
+    for i in 0..a.stream.places.len() { place_event(mut a, i, .Stop) }
+    a.stream = cast.Broadcast {}
+    a.links = []
+}
+
+/// Tries what failed again: the destinations that were given up, or the whole stream when it is over.
+priv fn retry(mut a: App) {
+    if !a.stream.is_busy() { begin_stream(mut a); return }
+    a.note = .None
+    for i in 0..a.stream.places.len() { if a.stream.places[i].stream.phase is .Failed { .. } { place_event(mut a, i, .Start) } }
 }
 
 priv fn begin_stream(mut a: App) {
     if a.stream.is_busy() { return }
     if !a.has_source() { a.panel = .Sources; a.todo.push(.ListSources); a.window = true; return }
     if a.media.capture >= LOST { warn(mut a, "There's no picture to stream. Choose what to share.", .ChooseSource); a.window = true; return }
-    let .Some(d) = a.settings.destination() else { open_form(mut a, .None); a.window = true; return }
-    if cast.check_server(d.server) is .Some(p) { open_form(mut a, .Some(d.id)); a.form.problem = .Some(p); a.window = true; return }
+    let to = a.settings.targets()
+    if to.is_empty() { open_form(mut a, .None); a.window = true; return }
+    for d in to { if cast.check_server(d.server) is .Some(p) { open_form(mut a, .Some(d.id)); a.form.problem = .Some(p); a.window = true; return } }
     a.note = .None
     a.panel = .None
-    a.stream.delay = a.settings.privacy.delay.to_f64()
-    stream_event(mut a, .Start)
+    a.links = []
+    a.stream = cast.broadcast_to(to, a.plan(), a.settings.privacy.delay.to_f64())
+    for i in 0..to.len() { place_event(mut a, i, .Start) }
 }
 
 priv fn open_form(mut a: App, id: Option<str>) {
@@ -330,13 +390,18 @@ priv fn save_form(mut a: App) {
     if a.form.problem is .None && !(a.form.has_key && secret.is_empty()) { a.form.problem = cast.check_key(secret) }
     if a.form.problem is .Some(_) { return }
     let id = a.form.id.clone()
+    let added = !a.settings.destinations.any({ d => d.id == id })
     a.settings.put(cast.Destination { id: id.clone(), platform: a.form.platform, name: a.form.name.value.trim(), server })
-    if !secret.is_empty() { a.todo.push(.SaveKey { id, secret }) }
+    if !secret.is_empty() { a.todo.push(.SaveKey { id: id.clone(), secret }) }
     a.todo.push(.Save)
     a.form = Form {}
-    a.panel = .None
+    // A second destination is gone live on, too. The list shows that, and is where to change it.
+    a.panel = if added && a.settings.destinations.len() > 1 { .Destinations } else { .None }
     a.note = .None
-    if a.stream.phase is .Failed { .. } { a.stream = cast.Stream { attempt: a.stream.attempt } }
+    if !a.stream.is_busy() { a.stream = cast.Broadcast {}; return }
+    for i in 0..a.stream.places.len() {
+        if a.stream.places[i].id == id && a.stream.places[i].stream.phase is .Failed { .. } { a.note = .Some(Note { text: "Saved. The others are still live.", bad: false, fix: .Retry }) }
+    }
 }
 
 /// Reacts to a camera, microphone or source going away.
@@ -361,11 +426,13 @@ priv fn device_news(mut a: App, was: Snapshot) {
     }
     if is.camera != was.camera && a.settings.camera_on {
         if is.camera == LOST { a.settings.camera_on = false; a.todo.push(.Camera); warn(mut a, "The camera was disconnected.", .None) }
-        if is.camera == BROKEN { a.settings.camera_on = false; a.todo.push(.Camera); warn(mut a, "The camera couldn't start. Another app may be using it.", .None) }
+        if is.camera == BROKEN { a.settings.camera_on = false; a.todo.push(.Camera); warn(mut a, "The camera sends no picture. Open the lid if it's closed, and quit other apps that use the camera.", .None) }
+        if is.camera == DENIED { a.settings.camera_on = false; a.todo.push(.Camera); blocked(mut a, NO_CAMERA, .CameraSettings) }
     }
     if is.mic != was.mic && a.settings.mic_on {
         if is.mic == LOST { a.settings.mic_on = false; a.todo.push(.Mic); warn(mut a, "The microphone was disconnected. Viewers can't hear you.", .None) }
         if is.mic == BROKEN { a.settings.mic_on = false; a.todo.push(.Mic); warn(mut a, "The microphone couldn't start.", .None) }
+        if is.mic == DENIED { a.settings.mic_on = false; a.todo.push(.Mic); blocked(mut a, NO_MIC, .MicSettings) }
     }
 }
 
@@ -379,6 +446,9 @@ priv fn recording_news(mut a: App, was: Snapshot) {
 /// Shows new effects at once, and asks for what they need.
 priv fn change_effects(mut a: App, move to: cast.Effects) {
     let was = a.settings.effects.clone()
+    // Your own picture becomes the background once there is one.
+    let ask_picture = to.background == .Picture && to.picture.is_empty()
+    if ask_picture { to.background = was.background; a.todo.push(.PickPicture) }
     // The encoder's picture has one shape from start to end.
     if (was.layout == .Vertical) != (to.layout == .Vertical) {
         if a.is_busy() { warn(mut a, "Stop first to change between wide and vertical.", .None); return }
@@ -390,33 +460,43 @@ priv fn change_effects(mut a: App, move to: cast.Effects) {
     a.todo.push(.Motion)
     a.todo.push(.Style)
     if needs_picture(e) && (e.background != was.background || e.picture != was.picture) { a.todo.push(.Picture) }
-    if e.background == .Picture && e.picture.is_empty() { a.todo.push(.PickPicture) }
-    if e.keys && !was.keys && a.access.keys != 1i32 { a.todo.push(.Ask { what: KEYS }); warn(mut a, "To show shortcuts, allow BloodCast under Input Monitoring. Only shortcuts are ever read, never what you type.", .KeysSettings) }
+    if e.keys && !was.keys && a.access.keys != 1i32 { ask_keys(mut a) }
+    let follows = e.zoom && e.mode == .Developer
+    if follows && !(was.zoom && was.mode == .Developer) && a.access.caret != 1i32 {
+        a.todo.push(.Ask { what: CARET })
+        warn(mut a, "To follow the text cursor, allow BloodCast under Accessibility. Until then, Code follows your clicks.", .CaretSettings)
+    }
+    if e.layout != was.layout && e.layout.places_camera() && !a.settings.camera_on { a.note = .Some(Note { text: "This layout makes room for your webcam once it's on.", bad: false, fix: .None }) }
 }
+/// Whether shortcuts are really being shown.
+pub fn App.shows_keys(a: App) -> bool { a.settings.effects.keys && a.access.keys == 1i32 }
+priv fn ask_keys(mut a: App) { a.todo.push(.Ask { what: KEYS }); warn(mut a, "To show shortcuts, allow BloodCast under Input Monitoring. Only shortcuts are ever read, never what you type.", .KeysSettings) }
 
 priv fn keep(mut a: App) { a.unsaved = false; a.todo.push(.Save) }
 
 priv fn turn_camera(mut a: App, on: bool) {
-    if on && a.access.camera == 2i32 { warn(mut a, "BloodCast isn't allowed to use the camera.", .CameraSettings); return }
-    a.settings.camera_on = on
+    if on && a.access.camera == 2i32 { blocked(mut a, NO_CAMERA, .CameraSettings); return }
     if on {
         a.settings.camera = device(a.devices, a.settings.camera, true)
         if a.settings.camera.is_empty() { a.settings.camera_on = false; warn(mut a, "No camera is connected.", .None); return }
-        if a.access.camera == 0i32 { a.todo.push(.Ask { what: CAMERA }); return }
+        a.wants_camera = a.access.camera != 1i32
+        if a.wants_camera { a.todo.push(.Ask { what: CAMERA }); blocked(mut a, "macOS has to allow the camera first. Answer its question, or allow BloodCast in Settings.", .CameraSettings); return }
     }
+    a.settings.camera_on = on
     a.todo.push(.Camera)
     a.todo.push(.Save)
 }
 
 priv fn turn_mic(mut a: App, on: bool) {
-    if on && a.access.mic == 2i32 { warn(mut a, "BloodCast isn't allowed to use the microphone.", .MicSettings); return }
-    a.settings.mic_on = on
+    if on && a.access.mic == 2i32 { blocked(mut a, NO_MIC, .MicSettings); return }
     if on {
-        a.muted = false
         a.settings.mic = device(a.devices, a.settings.mic, false)
         if a.settings.mic.is_empty() { a.settings.mic_on = false; warn(mut a, "No microphone is connected.", .None); return }
-        if a.access.mic == 0i32 { a.todo.push(.Ask { what: MIC }); return }
+        a.wants_mic = a.access.mic != 1i32
+        if a.wants_mic { a.todo.push(.Ask { what: MIC }); blocked(mut a, "macOS has to allow the microphone first. Answer its question, or allow BloodCast in Settings.", .MicSettings); return }
+        a.muted = false
     }
+    a.settings.mic_on = on
     a.todo.push(.Mute)
     a.todo.push(.Mic)
     a.todo.push(.Save)
@@ -425,20 +505,26 @@ priv fn turn_mic(mut a: App, on: bool) {
 pub fn step(mut a: App, move msg: Msg) {
     match move msg {
         .Nothing => {}
-        .Tick => stream_event(mut a, .Tick { stalled: a.media.stalled_ms.to_f64() / 1000.0 })
+        .Tick => tick(mut a)
         .Sized { w, h } => { a.win_w = w; a.win_h = h }
-        .Media { now, at } => {
+        .Media { now, links, at } => {
             let was = a.media
             a.media = now
             a.now = at
-            if link_event(was, now) is .Some(e) { stream_event(mut a, e) }
+            let before = std.mem.replace(mut a.links, move links)
+            for i in 0..std.num.min(a.links.len(), a.stream.places.len()) {
+                if link_event(if i < before.len() { before[i] } else { Link {} }, a.links[i]) is .Some(e) { place_event(mut a, i, e) }
+            }
             device_news(mut a, was)
             recording_news(mut a, was)
-            if a.stream.is_live() {
-                let last = if a.monitor.samples.is_empty() { 0.0 } else { a.monitor.samples[a.monitor.samples.len() - 1].at }
-                if at - last >= 1.0 { a.monitor.add(cast.Sample { at, sent: now.frames_sent, dropped: now.frames_dropped, waiting: now.queue_bytes }) }
+            for i in 0..std.num.min(a.links.len(), a.stream.places.len()) {
+                if !a.stream.places[i].stream.is_live() { continue }
+                let l = a.links[i]
+                let seen = a.stream.places[i].monitor.samples.len()
+                let last = if seen == 0 { 0.0 } else { a.stream.places[i].monitor.samples[seen - 1].at }
+                if at - last >= 1.0 { a.stream.places[i].monitor.add(cast.Sample { at, sent: l.frames_sent, dropped: l.frames_dropped + now.frames_dropped, waiting: l.queue_bytes }) }
             }
-            stream_event(mut a, .Tick { stalled: now.stalled_ms.to_f64() / 1000.0 })
+            tick(mut a)
         }
         .Seen => a.seen = true
         .Listed { sources } => {
@@ -447,16 +533,25 @@ pub fn step(mut a: App, move msg: Msg) {
         }
         .Plugged { devices } => {
             a.devices = move devices
-            if a.settings.camera_on && device(a.devices, a.settings.camera, true) != a.settings.camera { a.settings.camera_on = false; a.todo.push(.Camera) }
-            if a.settings.mic_on && device(a.devices, a.settings.mic, false) != a.settings.mic { a.settings.mic_on = false; a.todo.push(.Mic) }
+            if a.settings.camera_on && device(a.devices, a.settings.camera, true) != a.settings.camera { a.settings.camera_on = false; a.todo.push(.Camera); warn(mut a, "The camera was disconnected.", .None) }
+            if a.settings.mic_on && device(a.devices, a.settings.mic, false) != a.settings.mic { a.settings.mic_on = false; a.todo.push(.Mic); warn(mut a, "The microphone was disconnected. Viewers can't hear you.", .None) }
         }
         .Allowed { access } => {
             let was = a.access
             a.access = access
             if was.screen != access.screen && access.screen == 1i32 { a.todo.push(.ListSources); if a.has_source() { a.todo.push(.Share) } }
-            if was.camera != access.camera && a.settings.camera_on { turn_camera(mut a, access.camera == 1i32) }
-            if was.keys != access.keys { a.todo.push(.Style); if a.note is .Some(n) { if n.fix == .KeysSettings { a.note = .None } } }
-            if was.mic != access.mic && a.settings.mic_on { turn_mic(mut a, access.mic == 1i32) }
+            if was.camera != access.camera {
+                settle(mut a, .CameraSettings)
+                if a.settings.camera_on || a.wants_camera { turn_camera(mut a, access.camera == 1i32); if access.camera != 1i32 { blocked(mut a, NO_CAMERA, .CameraSettings) } }
+                a.wants_camera = false
+            }
+            if was.keys != access.keys { a.todo.push(.Style); settle(mut a, .KeysSettings) }
+            if was.caret != access.caret { settle(mut a, .CaretSettings) }
+            if was.mic != access.mic {
+                settle(mut a, .MicSettings)
+                if a.settings.mic_on || a.wants_mic { turn_mic(mut a, access.mic == 1i32); if access.mic != 1i32 { blocked(mut a, NO_MIC, .MicSettings) } }
+                a.wants_mic = false
+            }
         }
         .Open { panel } => {
             a.recording = false
@@ -495,12 +590,14 @@ pub fn step(mut a: App, move msg: Msg) {
         .Move { x, y } => { a.settings.overlay = a.settings.overlay.at(x, y, aspect_of(a.settings.effects)); a.todo.push(.Motion) }
         .Moved => a.todo.push(.Save)
         .PickQuality { quality } => {
-            if !a.is_busy() { a.settings.quality = quality; a.todo.push(.Canvas); a.todo.push(.Save) }
+            if a.is_busy() { if quality != a.settings.quality { warn(mut a, "Stop first to change the quality.", .None) } }
+            else { a.settings.quality = quality; a.todo.push(.Canvas); a.todo.push(.Save) }
             a.panel = .None
         }
         .PickDestination { id } => {
-            if !a.stream.is_busy() { a.settings.chosen = id; a.todo.push(.Save) }
-            a.panel = .None
+            if a.stream.is_busy() { return }
+            if a.settings.toggle(id) { a.todo.push(.Save) }
+            else if !a.settings.goes_to(id) { warn(mut a, "BloodCast can stream to ${cast.MAX_PLACES} destinations at once.", .None) }
         }
         .NewDestination => open_form(mut a, .None)
         .EditDestination { id } => open_form(mut a, .Some(id))
@@ -532,6 +629,7 @@ pub fn step(mut a: App, move msg: Msg) {
         .KeyKnown { id, found } => if a.form.id == id { a.form.has_key = found }
         .SaveForm => save_form(mut a)
         .RemoveDestination => {
+            if a.stream.is_busy() { return }
             let id = a.form.id.clone()
             a.settings.remove(id)
             a.form = Form {}
@@ -541,17 +639,22 @@ pub fn step(mut a: App, move msg: Msg) {
         }
         .KeyPage => if a.form.platform.key_page() is .Some(url) { a.todo.push(.OpenPage { url }) }
         .Start => begin_stream(mut a)
-        .Began { attempt } => stream_event(mut a, .Began { attempt })
-        .NoKey { denied } => {
-            stream_event(mut a, .Stop)
-            a.window = true
-            if denied { warn(mut a, "The Keychain didn't allow reading the stream key.", .Retry); return }
-            let id = a.settings.chosen.clone()
+        .Began { place, attempt } => place_event(mut a, place, .Began { attempt })
+        .Retry => retry(mut a)
+        .NoKey { place, denied } => {
+            if place >= a.stream.places.len() { return }
+            let id = a.stream.places[place].id.clone()
+            let attempt = a.stream.places[place].stream.attempt
+            place_event(mut a, place, .Broke { attempt, why: if denied { .KeyLocked } else { .NoKey } })
+            // With nobody else to go live for, asking for the key is all that is left to do.
+            if a.stream.is_busy() || denied { return }
+            a.stream = cast.Broadcast {}
+            a.note = .None
             open_form(mut a, .Some(id))
             a.form.problem = .Some(.NoKey)
         }
         .Trouble { text, fix } => warn(mut a, text, fix)
-        .Stop => { stream_event(mut a, .Stop); if a.with_stream { a.with_stream = false; a.todo.push(.StopRecord) }; if a.note is .Some(n) { if !n.bad { a.note = .None } }; if !a.is_recording() { a.hidden = false; a.muted = false }; a.todo.push(.Privacy); a.todo.push(.Mute) }
+        .Stop => { stop_stream(mut a); if a.with_stream { a.with_stream = false; a.todo.push(.StopRecord) }; if a.note is .Some(n) { if !n.bad { a.note = .None } }; if !a.is_recording() { a.hidden = false; a.muted = false }; a.todo.push(.Privacy); a.todo.push(.Mute) }
         .Private => {
             a.hidden = !a.hidden
             a.todo.push(.Privacy)
@@ -561,7 +664,7 @@ pub fn step(mut a: App, move msg: Msg) {
         }
         .PrivateOptions { screen, camera, sound } => {
             // Privacy mode that hides nothing would only look like it does something.
-            if !screen && !camera && !sound && !a.settings.private_mic_off { return }
+            if !screen && !camera && !sound && !a.settings.private_mic_off { warn(mut a, HIDE_SOMETHING, .None); return }
             let was = a.settings.privacy.clone()
             a.settings.privacy.screen = screen
             a.settings.privacy.camera = camera
@@ -585,6 +688,12 @@ pub fn step(mut a: App, move msg: Msg) {
         }
         .Effects { to } => { change_effects(mut a, move to); keep(mut a) }
         .Sliding { to } => { change_effects(mut a, move to); a.unsaved = true }
+        .KeysOnOff => {
+            // Still waiting for macOS: pressing again asks again.
+            if a.settings.effects.keys && !a.shows_keys() { ask_keys(mut a); return }
+            change_effects(mut a, cast.Effects { keys: !a.settings.effects.keys, ..a.settings.effects.clone() })
+            keep(mut a)
+        }
         .AskCaret => a.todo.push(.Ask { what: CARET })
         .PickPicture => a.todo.push(.PickPicture)
         .PictureFile { path } => {
@@ -620,8 +729,10 @@ pub fn step(mut a: App, move msg: Msg) {
             a.todo.push(.Protect)
             keep(mut a)
         }
-        .CameraEffects => a.todo.push(.CameraEffects)
+        .CameraEffects => if a.settings.camera_on { a.todo.push(.CameraEffects) } else { warn(mut a, "Turn the camera on first. macOS can only blur a camera that is running.", .None) }
         .PrivateMic => {
+            let p = a.settings.privacy
+            if a.settings.private_mic_off && !p.screen && !p.camera && !p.sound { warn(mut a, HIDE_SOMETHING, .None); return }
             a.settings.private_mic_off = !a.settings.private_mic_off
             a.todo.push(.Mute)
             if a.hidden && a.settings.private_mic_off { a.todo.push(.Discard) }
@@ -635,23 +746,28 @@ pub fn step(mut a: App, move msg: Msg) {
             a.todo.push(.Shortcut)
             a.todo.push(.Save)
         }
-        .ShortcutTaken { taken } => a.shortcut_taken = taken
+        .ShortcutTaken { taken } => {
+            if taken { warn(mut a, "Another app uses ${a.settings.shortcut.label()}, so it won't turn on privacy mode here.", .PrivacyKeys) } else { settle(mut a, .PrivacyKeys) }
+            a.shortcut_taken = taken
+        }
         .Fix => {
             let fix: Fix = if a.note is .Some(n) { n.fix } else { .None }
             a.note = .None
             match fix {
                 .None => {}
-                .Retry => begin_stream(mut a)
-                .EditKey => { let id = a.settings.chosen.clone(); open_form(mut a, .Some(id)) }
+                .Retry => retry(mut a)
+                .EditKey => { let id = a.about.clone(); open_form(mut a, .Some(id)) }
                 .ScreenSettings => a.todo.push(.AccessSettings { what: SCREEN })
                 .CameraSettings => a.todo.push(.AccessSettings { what: CAMERA })
                 .MicSettings => a.todo.push(.AccessSettings { what: MIC })
                 .KeysSettings => a.todo.push(.AccessSettings { what: KEYS })
+                .CaretSettings => a.todo.push(.AccessSettings { what: CARET })
+                .PrivacyKeys => a.panel = .Settings
                 .ShowFile => a.todo.push(.ShowFile)
                 .ChooseSource | .Elsewhere => { a.panel = .Sources; a.todo.push(.ListSources) }
             }
         }
-        .Dismiss => { a.note = .None; if a.stream.phase is .Failed { .. } { a.stream = cast.Stream { attempt: a.stream.attempt } } }
+        .Dismiss => { a.note = .None; if !a.stream.is_busy() { a.stream = cast.Broadcast {} } }
         .AskAccess { what } => a.todo.push(.Ask { what })
         .AccessSettings { what } => a.todo.push(.AccessSettings { what })
         .Relaunch => { a.todo.push(.Relaunch); a.todo.push(.Quit) }
@@ -659,7 +775,7 @@ pub fn step(mut a: App, move msg: Msg) {
         .CloseWindow => if a.unsaved { keep(mut a); step(mut a, .CloseWindow) } else if a.is_busy() { a.panel = .Quit; a.window = true; a.todo.push(.Front) } else { a.todo.push(.Quit) }
         .HideWindow => { a.panel = .None; a.window = false }
         .ShowWindow => { a.window = true; a.todo.push(.Front) }
-        .QuitNow => { if a.stream.is_busy() { stream_event(mut a, .Stop) }; a.todo.push(.Quit) }
+        .QuitNow => { stop_stream(mut a); a.todo.push(.Quit) }
     }
 }
 

@@ -4,7 +4,9 @@ namespace cast
 @derive(Eq, Show, std.Json)
 pub struct Settings {
     destinations: Vec<Destination> = []
-    /// The chosen destination's id.
+    /// The ids of the destinations that Start goes live on.
+    live_to: Vec<str> = []
+    /// The one destination of settings from version 0.2 and earlier. `read_settings` moves it to `live_to`.
     chosen: str = ""
     quality: Quality = .Hd1080p30
     /// The display shared last, or 0. Windows and apps are never reopened by themselves.
@@ -27,21 +29,42 @@ pub struct Settings {
     recording: Recording = Recording {}
 }
 
-pub fn Settings.destination(s: Settings) -> Option<Destination> {
-    for d in s.destinations { if d.id == s.chosen { return .Some(d.clone()) } }
-    .None
+pub fn Settings.goes_to(s: Settings, id: str) -> bool { s.live_to.any({ x => x == id }) }
+
+/// The destinations that Start goes live on.
+pub fn Settings.targets(s: Settings) -> Vec<Destination> { [d.clone() for d in s.destinations if s.goes_to(d.id)] }
+
+/// Adds a destination, which is then also gone live on if there is room, or replaces the one with its id.
+pub fn Settings.put(mut s: Settings, move d: Destination) {
+    for i in 0..s.destinations.len() { if s.destinations[i].id == d.id { s.destinations[i] = move d; return } }
+    if s.live_to.len() < MAX_PLACES { s.live_to.push(d.id.clone()) }
+    s.destinations.push(move d)
 }
 
-/// Adds a destination or replaces the one with its id, and chooses it.
-pub fn Settings.put(mut s: Settings, move d: Destination) {
-    s.chosen = d.id.clone()
-    for i in 0..s.destinations.len() { if s.destinations[i].id == d.id { s.destinations[i] = move d; return } }
-    s.destinations.push(move d)
+/// Chooses a destination or leaves it out. One always stays chosen, and there are never more than
+/// `MAX_PLACES`. Says whether anything changed.
+pub fn Settings.toggle(mut s: Settings, id: str) -> bool {
+    if s.goes_to(id) {
+        if s.live_to.len() < 2 { return false }
+        s.live_to = [x.clone() for x in s.live_to if x != id]
+        return true
+    }
+    if s.live_to.len() >= MAX_PLACES || !s.destinations.any({ d => d.id == id }) { return false }
+    s.live_to.push(id.clone())
+    true
 }
 
 pub fn Settings.remove(mut s: Settings, id: str) {
     s.destinations = [d.clone() for d in s.destinations if d.id != id]
-    if s.chosen == id { s.chosen = if s.destinations.len() > 0 { s.destinations[0].id.clone() } else { "" } }
+    s.tidy_targets()
+}
+
+/// Forgets choices that don't exist any more. With none left, the first destination is chosen.
+priv fn Settings.tidy_targets(mut s: Settings) {
+    let known: Vec<str> = []
+    for d in s.destinations { if s.goes_to(d.id) && known.len() < MAX_PLACES { known.push(d.id.clone()) } }
+    if known.is_empty() && s.destinations.len() > 0 { known.push(s.destinations[0].id.clone()) }
+    s.live_to = move known
 }
 
 /// An id no destination has.
@@ -55,7 +78,9 @@ pub fn Settings.next_id(s: Settings) -> str {
 /// is put right.
 pub fn read_settings(text: str) -> Settings {
     let s = try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => Settings {} }
-    if s.destination() is .None { s.chosen = if s.destinations.len() > 0 { s.destinations[0].id.clone() } else { "" } }
+    if s.live_to.is_empty() && !s.chosen.is_empty() { s.live_to = [s.chosen.clone()] }
+    s.chosen = ""
+    s.tidy_targets()
     if !s.shortcut.is_allowed() { s.shortcut = Shortcut {} }
     s.effects.tidy()
     s.privacy.tidy()

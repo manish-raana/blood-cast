@@ -15,6 +15,7 @@ private func main<T>(_ body: @MainActor () -> T) -> T { MainActor.assumeIsolated
 @_cdecl("bc_wake_fd") public func bcWakeFd() -> Int32 { Wake.shared.reader }
 @_cdecl("bc_wake_clear") public func bcWakeClear() { Wake.shared.clear() }
 @_cdecl("bc_snapshot") public func bcSnapshot(_ out: UnsafeMutablePointer<BcSnapshot>) { out.pointee = Engine.shared.snapshot }
+@_cdecl("bc_link") public func bcLink(_ slot: Int32, _ out: UnsafeMutablePointer<BcLink>) { out.pointee = Engine.shared.link(Int(slot)) }
 
 @_cdecl("bc_permission") public func bcPermission(_ what: Int32) -> Int32 { Access.state(what) }
 @_cdecl("bc_permission_ask") public func bcPermissionAsk(_ what: Int32) { Access.ask(what) }
@@ -51,10 +52,10 @@ private func main<T>(_ body: @MainActor () -> T) -> T { MainActor.assumeIsolated
 @_cdecl("bc_protect") public func bcProtect(_ ids: UnsafePointer<UInt8>?, _ n: Int) { Engine.shared.setProtected(Set(text(ids, n).split(separator: "\n").map(String.init))) }
 @_cdecl("bc_preview_take") public func bcPreviewTake() -> UInt64 { address(Engine.shared.takePreview()) }
 
-@_cdecl("bc_publish") public func bcPublish(_ url: UnsafePointer<UInt8>?, _ un: Int, _ key: UnsafePointer<UInt8>?, _ kn: Int, _ video: Int32, _ audio: Int32, _ keyframe: Int32, _ delay: Double) -> UInt32 {
-    Engine.shared.publish(url: text(url, un), key: text(key, kn), videoKbps: Int(video), soundKbps: Int(audio), keyframeSeconds: Int(keyframe), delay: delay)
+@_cdecl("bc_publish") public func bcPublish(_ slot: Int32, _ url: UnsafePointer<UInt8>?, _ un: Int, _ key: UnsafePointer<UInt8>?, _ kn: Int, _ video: Int32, _ audio: Int32, _ keyframe: Int32, _ delay: Double) -> UInt32 {
+    Engine.shared.publish(Int(slot), url: text(url, un), key: text(key, kn), videoKbps: Int(video), soundKbps: Int(audio), keyframeSeconds: Int(keyframe), delay: delay)
 }
-@_cdecl("bc_unpublish") public func bcUnpublish() { Engine.shared.unpublish() }
+@_cdecl("bc_unpublish") public func bcUnpublish(_ slot: Int32) { Engine.shared.unpublish(Int(slot)) }
 @_cdecl("bc_record") public func bcRecord(_ path: UnsafePointer<UInt8>?, _ n: Int, _ video: Int32, _ audio: Int32, _ notes: Int32) {
     Engine.shared.record(path: text(path, n), videoKbps: Int(video), soundKbps: Int(audio), notes: notes != 0)
 }

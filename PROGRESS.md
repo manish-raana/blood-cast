@@ -1,6 +1,8 @@
 # Progress
 
-Version 0.2.0. Last updated 27 December 2026.
+Version 0.3.0. Last updated 27 December 2026.
+
+**New in 0.3:** one stream to as many as four destinations at once.
 
 **Goal of 0.2:** Screen Studio-style effects, applied live, on this Mac, without scenes, timelines or editing afterwards.
 
@@ -13,7 +15,8 @@ Version 0.2.0. Last updated 27 December 2026.
 | P4 | Recording with or without a stream, cursor and zoom data, markers | Done. No separate tracks |
 | P5 | Webcam moves out of the way | Done |
 | P5 | Privacy delay of 3 to 5 seconds | Built, **experimental**, off by default. Tested with local servers only |
-| P5 | Recognising secrets on screen, several destinations at once | **Not built** |
+| P5 | Several destinations at once | Done against local servers |
+| P5 | Recognising secrets on screen | **Not built** |
 
 Not planned: timeline or editor, scenes, accounts, cloud, analytics, subscriptions.
 
@@ -21,9 +24,9 @@ Not planned: timeline or editor, scenes, accounts, cloud, analytics, subscriptio
 
 Automatically, on the current code:
 
-- **93 unit tests:** zoom and layout maths, coordinates at the edges, shortcut rules, stream states, settings, lost devices,
+- **117 unit tests:** zoom and layout maths, coordinates at the edges, shortcut rules, stream states, several destinations, settings, lost devices,
   privacy and its delay, protected apps, recording rules
-- **19 streams and recordings on this Mac,** measured from the received video:
+- **23 streams and recordings on this Mac,** measured from the received video:
   - 30.00 and 60.00 frames a second, constant bitrate, keyframes, sound within 40 ms of the picture
   - A click zooms to 1.6 times in the stream and in the recording. Both hold the same encoded pictures
   - The view never shows an empty edge, and never jumps between two pictures
@@ -36,7 +39,11 @@ Automatically, on the current code:
     into it, through it and out of it. Sound against picture is the same before and after, within 1 ms
   - Privacy mode before anything was sent, twice in a row, and while the discarded seconds are still being replaced
   - The connection dies with the delay on: nothing of what was held is sent later
-- **The release build:** the same 19 also pass with the program inside `build/BloodCast.app`, built 27 December 2026, 08:46
+  - Three servers at once, and one dies: the other two get all 597 pictures without a gap, the very same ones, and the third comes back
+    by itself
+  - Two servers, and one can't be reached, or reads nothing for five seconds: the other loses nothing
+  - Two servers with the delay on, and one comes back during privacy mode: neither gets a picture from the 3 seconds before it
+- **The release build:** the same 23 also pass with the program inside `build/BloodCast.app`
 - **Protected apps, on the real display:** the test window is in 92 of 240 pictures without protection, and in none of 239 with it
 
 Once, with scripts that aren't in the project, for the privacy delay:
@@ -64,6 +71,12 @@ the second fix below. That much load hasn't been repeated since; the test with a
 
 ## Found and fixed while testing
 
+- **Settings that did nothing without saying so.** The camera, the microphone and the shortcut overlay looked switched on while macOS
+  was still blocking them. They now stay off until they really work, say what is missing and lead to the right place in System Settings.
+  The same went for Code mode without Accessibility, blurring the background without a camera, a cancelled picture, the last switch of
+  privacy mode, and global shortcuts that another app has
+- **Messages were hidden behind the open menu** that caused them. Now they are in front
+- A camera that starts but sends no picture within eight seconds is turned off, with a reason
 - **Windows and apps on other desktops were missing from the list,** full screen ones included. Now every window with a title and
   every open app is there. Ten of ten captures of such windows had their picture from the first frame
 - **The app could freeze** when a stream started during a recording. macOS's encoder service and the app waited for each other.
@@ -72,16 +85,19 @@ the second fix below. That much load hasn't been repeated since; the test with a
 
 ## Not checked yet
 
-- **X, YouTube and Twitch.** Nothing was sent to a real service, because that could have been public
+- **X, YouTube and Twitch.** Nothing was sent to a real service, because that could have been public. That includes X with a keyframe
+  every 2 seconds, which it gets together with other services
 - **RTMPS to a trusted server.** Only the refusal was tested
-- **A real webcam and a real microphone,** and unplugging them. macOS asks a person for these permissions
+- **A real webcam on a stream.** One was turned on and shown in the preview, nothing more. A real microphone, and unplugging either
+- **Going live to several destinations from the window.** The list, the choice and the upload hint were clicked through; the streams
+  themselves were started from the command line
 - **Any shortcut pressed on a real keyboard:** privacy, hold, marker, and the shortcut overlay with its Input Monitoring permission.
   Only made-up events were used
 - Code mode in VS Code, Xcode or a terminal
 - Several displays, unplugging one, changing the resolution
 - An M1 MacBook Air, macOS 15 and 26, streams longer than five minutes
 - Whether real services accept that a connection stays empty for the first 3 to 5 seconds
-- A signed and notarized build
+- A notarized build. One signed for development passes the same streaming tests
 
 ## Known limits
 
@@ -91,6 +107,7 @@ the second fix below. That much load hasn't been repeated since; the test with a
 - What was sent can't be called back. Privacy mode stops the next picture, not the ones before it. With the privacy delay on it also
   stops the seconds that are still held, but nothing older
 - With the delay on, a recording still has the seconds that privacy mode kept from viewers
+- Several destinations get the same picture at the same bitrate, the lowest that any of them takes
 - With the delay on, stopping cuts off the last 3 to 5 seconds for viewers, and after a lost connection they wait that much longer
 - The app says LIVE as soon as it is connected. With the delay on, viewers get the first picture 3 to 5 seconds later
 - The delay discards only for privacy mode. Protecting an app or a lost source hides the next pictures, not those already held

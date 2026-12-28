@@ -19,6 +19,22 @@ pub struct Plan {
 
 pub fn Quality.label(q: Quality) -> str { match q { .Hd1080p30 => "1080p30", .Hd720p60 => "720p60", .Hd720p30 => "720p30" } }
 
+/// What to encode for all of `to` together. The picture is encoded once, so everyone gets what the most
+/// limited service accepts: the lowest bitrate and the shortest time between keyframes.
+pub fn plan_for_all(to: [Platform], q: Quality) -> Plan {
+    if to.is_empty() { return plan_for(.Custom, q) }
+    let plan = plan_for(to[0], q)
+    for p in to {
+        let one = plan_for(p, q)
+        plan.video_kbps = std.num.min(plan.video_kbps, one.video_kbps)
+        plan.keyframe = std.num.min(plan.keyframe, one.keyframe)
+    }
+    plan
+}
+
+/// Upload that `places` destinations need together, in Kbps.
+pub fn Plan.upload(p: Plan, places: u64) -> u32 { (p.video_kbps + p.audio_kbps).to_u32() * places.to_u32() }
+
 /// What to encode for `p`. docs/PLATFORMS.md lists where each number comes from.
 pub fn plan_for(p: Platform, q: Quality) -> Plan {
     let (width, height, fps) = match q {

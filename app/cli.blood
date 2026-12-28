@@ -1,19 +1,20 @@
 /// `bloodcast stream SERVER`: the same streaming engine without a window, for local test servers.
 /// The stream key is read from standard input, because arguments are visible to every program on the Mac.
+/// Several servers are separated by commas, and then there is one key on each line, in the same order.
 namespace bloodcast
 
-const USAGE: str = "Usage: echo KEY | bloodcast stream SERVER [--seconds N] [--source test|map|display|none] [--look FILE] [--record FILE] [--script FILE] [--window TITLE] [--quality 1080p30|720p60|720p30] [--platform x|youtube|twitch|custom] [--private FROM,TO] [--camera circle|rounded]"
+const USAGE: str = "Usage: echo KEY | bloodcast stream SERVER[,SERVER…] [--seconds N] [--source test|map|display|none] [--look FILE] [--record FILE] [--script FILE] [--window TITLE] [--quality 1080p30|720p60|720p30] [--platform x|youtube|twitch|custom[,…]] [--private FROM,TO] [--camera circle|rounded]"
 
 @derive(Eq, Show)
 pub struct Refused { why: str }
 
-struct Run { server: str, seconds: f64 = 10.0, source: str = "test", quality: cast.Quality = .Hd1080p30, platform: cast.Platform = .Custom, private_from: f64 = -1.0, private_to: f64 = -1.0, camera: str = "", look: str = "", record: str = "", script: str = "", window: str = "" }
+struct Run { servers: Vec<str>, seconds: f64 = 10.0, source: str = "test", quality: cast.Quality = .Hd1080p30, platforms: Vec<cast.Platform> = [], private_from: f64 = -1.0, private_to: f64 = -1.0, camera: str = "", look: str = "", record: str = "", script: str = "", window: str = "" }
 
 priv fn seconds_of(text: str) -> f64 fails { Refused } { try { std.json.decode<f64>(text.trim())? } catch { _ => fail Refused { why: USAGE.clone() } } }
 
 fn read_run(args: [str]) -> Run fails { Refused } {
     if args.is_empty() { fail Refused { why: USAGE.clone() } }
-    let r = Run { server: args[0].clone() }
+    let r = Run { servers: [s.trim() for s in args[0].split(",")] }
     let i: u64 = 1
     while i + 1 < args.len() {
         let v = args[i + 1].clone()
@@ -30,7 +31,7 @@ fn read_run(args: [str]) -> Run fails { Refused } {
             "--record" => r.record = v
             "--script" => r.script = v
             "--window" => { r.source = "window"; r.window = v }
-            "--platform" => r.platform = match v { "x" => .X, "youtube" => .YouTube, "twitch" => .Twitch, _ => .Custom }
+            "--platform" => for one in v.split(",") { r.platforms.push(match one { "x" => cast.Platform.X, "youtube" => .YouTube, "twitch" => .Twitch, _ => .Custom }) }
             "--private" => {
                 let parts = v.split(",")
                 if parts.len() != 2 { fail Refused { why: USAGE.clone() } }
@@ -42,8 +43,9 @@ fn read_run(args: [str]) -> Run fails { Refused } {
         i += 2
     }
     // Without a server it only records.
-    if r.server == "-" { if r.record.is_empty() { fail Refused { why: USAGE.clone() } }; return r }
-    if cast.check_server(r.server) is .Some(p) { fail Refused { why: p.text() } }
+    if r.servers[0] == "-" { if r.record.is_empty() { fail Refused { why: USAGE.clone() } }; return r }
+    if r.servers.len() > cast.MAX_PLACES { fail Refused { why: "At most ${cast.MAX_PLACES} servers." } }
+    for s in r.servers { if cast.check_server(s) is .Some(p) { fail Refused { why: p.text() } } }
     r
 }
 
@@ -100,9 +102,12 @@ pub fn stream_command(args: [str]) needs { Native, std.sys.Stdio, std.sys.Fs } f
     let run = read_run(args)?
     let typed = std.bytes.Bytes.new()
     std.sys.Stdio.read_in(mut typed)?
-    let key = (typed.to_str() ?? "").trim()
-    let sends = run.server != "-"
-    if sends { if cast.check_key(key) is .Some(p) { fail Refused { why: p.text() } } }
+    let keys = [k.trim() for k in (typed.to_str() ?? "").trim().split("\n")]
+    let sends = run.servers[0] != "-"
+    if sends {
+        if keys.len() != run.servers.len() { fail Refused { why: "There has to be one stream key for each server." } }
+        for k in keys { if cast.check_key(k) is .Some(p) { fail Refused { why: p.text() } } }
+    }
 
     let s0 = if run.look.is_empty() { cast.Settings { effects: cast.Effects { zoom: false } } } else { cast.read_settings(text_file(run.look)?) }
     if !run.camera.is_empty() {
@@ -113,7 +118,7 @@ pub fn stream_command(args: [str]) needs { Native, std.sys.Stdio, std.sys.Fs } f
     let cues = if run.script.is_empty() { [] } else { read_script(text_file(run.script)?)? }
     let next: u64 = 0
 
-    let plan = cast.plan_for(run.platform, run.quality)
+    let plan = cast.plan_for_all(run.platforms, run.quality)
     let (width, height) = size_of(plan, s0.effects)
     Native.canvas(width, height, plan.fps)
     show_look(s0, locked)
@@ -150,18 +155,19 @@ pub fn stream_command(args: [str]) needs { Native, std.sys.Stdio, std.sys.Fs } f
 
     // `--look` can turn on the privacy delay. A later `look` in the script doesn't change it.
     let delay = s0.privacy.delay
-    let s = cast.Stream { delay: delay.to_f64() }
-    let was = look()
+    let to = if sends { [cast.Destination { id: s.clone(), server: s.clone() } for s in run.servers] } else { [] }
+    let b = cast.broadcast_to(to, plan, delay.to_f64())
+    let was = look_links(to.len())
     let begin = Native.now()
     let shown = 0.0
     let hidden = false
-    let orders: Vec<cast.Order> = []
-    if sends { if s.step(.Start, begin) is .Some(o) { orders.push(o) } }
+    let orders: Vec<(u64, cast.Order)> = []
+    for i in 0..to.len() { if b.step(i, .Start, begin) is .Some(o) { orders.push((i, o)) } }
     while Native.now() - begin < run.seconds {
-        for o in orders {
+        for (i, o) in orders {
             match o {
-                .Connect => { let n = connect(run.server, key, cast.Plan { width, height, ..plan }, delay); s.step(.Began { attempt: n }, Native.now()) }
-                .Hangup => Native.unpublish()
+                .Connect => { let n = connect(i, to[i].server, keys[i], cast.Plan { width, height, ..plan }, delay); b.step(i, .Began { attempt: n }, Native.now()) }
+                .Hangup => Native.unpublish(i.to_i32())
             }
         }
         orders = []
@@ -169,25 +175,37 @@ pub fn stream_command(args: [str]) needs { Native, std.sys.Stdio, std.sys.Fs } f
         let t = Native.now()
         while next < cues.len() && cues[next].at <= t - begin { play(cues[next], mut s0, mut locked, plan)?; next += 1 }
         let now = look()
-        let before = s.phase
-        if link_event(was, now) is .Some(e) { if s.step(e, t) is .Some(o) { orders.push(o) } }
-        if s.step(.Tick { stalled: now.stalled_ms.to_f64() / 1000.0 }, t) is .Some(o) { orders.push(o) }
-        was = now
-        if s.phase != before { std.sys.Stdio.eprintln("${cast.clock(t - begin)} ${s.phase}") }
+        let links = look_links(to.len())
+        for i in 0..to.len() {
+            // With one server its lines carry no number.
+            let who = if to.len() > 1 { "#${i + 1} " } else { "" }
+            let before = b.places[i].stream.phase
+            if link_event(was[i], links[i]) is .Some(e) { if b.step(i, e, t) is .Some(o) { orders.push((i, o)) } }
+            if b.step(i, .Tick { stalled: links[i].stalled_ms.to_f64() / 1000.0 }, t) is .Some(o) { orders.push((i, o)) }
+            let phase = b.places[i].stream.phase
+            if phase != before { std.sys.Stdio.eprintln("$who${cast.clock(t - begin)} $phase") }
+        }
         let cover = t - begin >= run.private_from && t - begin < run.private_to
         if cover != hidden { hidden = cover; hide(s0.privacy, cover) }
-        if s.phase is .Failed { why } { Native.shutdown(3000i32); fail Refused { why: fault_text(why) } }
+        if sends && !b.is_busy() { if b.phase() is .Failed { why } { Native.shutdown(3000i32); fail Refused { why: fault_text(why) } } }
         if t - shown >= 1.0 && !run.record.is_empty() {
-            std.sys.Stdio.eprintln("numbers capture ${now.capture_fps} out ${now.output_fps} draw ${now.render_ms} encode ${now.encode_ms} memory ${now.memory_mb} zoom ${now.zoom} recorded ${now.record_seconds} dropped ${now.frames_dropped}")
+            let lost = now.frames_dropped
+            for l in links { lost += l.frames_dropped }
+            std.sys.Stdio.eprintln("numbers capture ${now.capture_fps} out ${now.output_fps} draw ${now.render_ms} encode ${now.encode_ms} memory ${now.memory_mb} zoom ${now.zoom} recorded ${now.record_seconds} dropped $lost")
             if now.record == UNSAVED { fail Refused { why: "The recording couldn't be written." } }
-            if !s.is_live() { shown = t }
+            if !b.is_live() { shown = t }
         }
-        if t - shown >= 1.0 && s.is_live() {
+        if t - shown >= 1.0 && b.is_live() {
             shown = t
-            std.sys.Stdio.eprintln("${cast.clock(s.elapsed(t))} ${cast.bitrate(now.bitrate_kbps)} sent ${now.frames_sent} dropped ${now.frames_dropped} waiting ${now.queue_bytes} hardware ${now.hardware_encoder}")
+            for i in 0..to.len() {
+                if !b.places[i].stream.is_live() { continue }
+                let who = if to.len() > 1 { "#${i + 1} " } else { "" }
+                let l = links[i]
+                std.sys.Stdio.eprintln("$who${cast.clock(b.elapsed(t))} ${cast.bitrate(l.bitrate_kbps)} sent ${l.frames_sent} dropped ${now.frames_dropped + l.frames_dropped} waiting ${l.queue_bytes} hardware ${now.hardware_encoder}")
+            }
         }
+        was = move links
     }
-    s.step(.Stop, Native.now())
     Native.shutdown(3000i32)
 }
 
@@ -202,5 +220,7 @@ pub fn fault_text(f: cast.Fault) -> str {
         .Encoder => "The video encoder couldn't start. Close other video apps and try again."
         .Untrusted => "The server's certificate isn't trusted, so nothing was sent."
         .Address => "The server URL isn't valid."
+        .NoKey => "The stream key is missing."
+        .KeyLocked => "The Keychain didn't allow reading the stream key."
     }
 }

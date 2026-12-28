@@ -39,13 +39,13 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     v.col("stats", ui.Box { pad: ui.Insets { left: SIDE + 8.0, top: 8.0 }, w: .Hug, h: .Hug }) { mut v =>
                         v.col("box", ui.Box { style: st, pad: sides(8.0, 6.0), w: .Hug, h: .Hug }) { mut v =>
                             say(mut v, "a", "capture ${decimal(m.capture_fps, 0)}  output ${decimal(m.output_fps, 1)} fps  zoom ${decimal(m.zoom, 2)}", 11.0, DIGITS, INK)
-                            say(mut v, "b", "draw ${decimal(m.render_ms, 2)} ms  encode ${decimal(m.encode_ms, 1)} ms  dropped ${m.frames_dropped}", 11.0, DIGITS, INK)
-                            say(mut v, "c", "memory ${decimal(m.memory_mb, 0)} MB  sending ${m.bitrate_kbps} Kbps", 11.0, DIGITS, INK)
+                            say(mut v, "b", "draw ${decimal(m.render_ms, 2)} ms  encode ${decimal(m.encode_ms, 1)} ms  dropped ${a.dropped()}", 11.0, DIGITS, INK)
+                            say(mut v, "c", "memory ${decimal(m.memory_mb, 0)} MB  sending ${a.sending()} Kbps", 11.0, DIGITS, INK)
                         }
                     }
                 }
                 // As wide as the window, so it can be read over a tall picture, too.
-                if a.note is .Some(n) { note(n, ui.Size { w: a.win_w - SIDE * 2.0, h: a.preview().h }, mut v) }
+                if a.note is .Some(n) && a.panel == .None { note(n, a.win_w - SIDE * 2.0, 12.0, mut v) }
             }
             v.col("low", ui.Box { gap: GAP, pad: ui.Insets { left: SIDE, top: GAP, right: SIDE, bottom: BELOW } }) { mut v =>
                 controls(a, mut v)
@@ -53,6 +53,8 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             }
         }
         panels(a, mut v)
+        // A menu covers the preview. What it leads to has to be readable next to it.
+        if a.note is .Some(n) && a.panel != .None { note(n, a.win_w - SIDE * 2.0, 10.0, mut v) }
     }
     v.key(.Escape, ui.Mods {}, .Open { panel: .None })
     v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, .Open { panel: .Settings })
@@ -86,23 +88,32 @@ priv fn dot(mut v: ui.View<Msg>, key: str, color: u32, size: f32) {
     v.decorative()
 }
 
+/// `1 of 2`, with `before` in front, while not every destination of a live stream is reached.
+fn short_of(a: App, before: str) -> str {
+    let n = a.stream.live_count()
+    if n == 0 || n == a.stream.places.len() { "" } else { "$before$n of ${a.stream.places.len()}" }
+}
+
 /// One quiet line about the connection.
 priv fn status(a: App, mut v: ui.View<Msg>) {
     let s = a.stream
     v.row("status", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: ui.Insets { right: 4.0 } }) { mut v =>
         if a.hidden { symbol(mut v, "hidden", "eye.slash.fill", 11.0, ORANGE); say(mut v, "paused", "Paused", 12.0, MEDIUM, ORANGE); space(mut v, "gap", 4.0, 1.0) }
         if a.locked { symbol(mut v, "locked", "lock.fill", 10.0, DIM); say(mut v, "held", "View held", 12.0, MEDIUM, DIM); space(mut v, "gap2", 4.0, 1.0) }
-        match s.phase {
+        let lead = s.lead() ?? cast.Place {}
+        match lead.stream.phase {
             .Idle => {}
             .Connecting { .. } => { ui.kit.spinner(mut v, "spin", 12.0, rgb(DIM)); say(mut v, "text", "Connecting", 12.0, MEDIUM, DIM) }
             .Live => {
                 dot(mut v, "dot", RED, 7.0)
                 say(mut v, "live", "LIVE", 12.0, SEMI, RED)
                 say(mut v, "time", cast.clock(s.elapsed(a.now)), 12.0, DIGITS, INK)
+                let short = short_of(a, "")
+                if !short.is_empty() { say(mut v, "short", short, 12.0, MEDIUM, ORANGE) }
             }
             .Waiting { .. } | .Reconnecting { .. } => {
                 ui.kit.spinner(mut v, "spin", 12.0, rgb(ORANGE))
-                say(mut v, "text", "Reconnecting, try ${s.tries} of ${cast.MAX_TRIES}", 12.0, MEDIUM, ORANGE)
+                say(mut v, "text", "Reconnecting, try ${lead.stream.tries} of ${cast.MAX_TRIES}", 12.0, MEDIUM, ORANGE)
             }
             .Failed { .. } => { dot(mut v, "dot", RED, 7.0); say(mut v, "text", "Not connected", 12.0, MEDIUM, DIM) }
         }
@@ -157,15 +168,15 @@ fn App.preview(a: App) -> ui.Size { preview_size(a.win_w, a.win_h, aspect_of(a.s
 fn preview_x(a: App) -> f32 { (a.win_w - a.preview().w) / 2.0 }
 fn preview_y(a: App) -> f32 { HEAD + (a.win_h - HEAD - GAP - BAR - GAP - FOOT - BELOW - a.preview().h) / 2.0 }
 
-priv fn note(n: Note, size: ui.Size, mut v: ui.View<Msg>) {
-    v.col("notes", ui.Box { justify: .End, align: .Center, pad: ui.Insets { bottom: 12.0 }, ..ui.Box.fill() }) { mut v =>
+priv fn note(n: Note, room: f32, bottom: f32, mut v: ui.View<Msg>) {
+    v.col("notes", ui.Box { justify: .End, align: .Center, pad: ui.Insets { bottom }, ..ui.Box.fill() }) { mut v =>
         let st = v.style(ui.Style { overlay: true, bg: .Some(rgb(RAISED)), border_w: 1.0, border: .Some(glow(0.12)), radius: 10.0, shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.35, fade_enter: true, transition: quick(), ..ui.Style.plain() })
         let f = font(12.5, REGULAR)
-        let extra = if n.fix == .None { 76.0 } else { 220.0 }
+        let extra = if n.fix == .None { 96.0 } else { 220.0 }
         let full = v.measure_text(n.text, f)
-        let w = std.num.min(full + extra, size.w - 24.0)
+        let w = std.num.min(full + extra, room - 24.0)
         // Two lines when one is too short for it.
-        let two = full + extra > size.w - 24.0
+        let two = full + extra > room - 24.0
         v.row("note", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: if two { 52.0 } else { 40.0 } }, gap: 8.0, align: .Center, style: st, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
             symbol(mut v, "icon", if n.bad { "exclamationmark.triangle.fill" } else { "info.circle.fill" }, 12.0, if n.bad { ORANGE } else { DIM })
             v.text_box("text", n.text, .Fill, .Hug, ink(mut v, 12.5, REGULAR, INK))
@@ -261,14 +272,14 @@ priv fn foot(a: App, mut v: ui.View<Msg>) {
             // As wide as what it replaces, so the record button stays under the pointer.
             v.row("about", ui.Box { w: .Fixed { pt: DESTINATION_W + QUALITY_W + 8.0 }, align: .Center }) { mut v => say(mut v, "text", "Recording. Nothing is being streamed.", 13.0, REGULAR, DIM) }
         } else {
-            let d = a.settings.destination()
-            let title = if d is .Some(d) { d.title() } else { "Add destination" }
-            select(mut v, "destination", "Destination: $title", if d is .Some(_) { "" } else { "plus" }, title, DESTINATION_W, FOOT, a.panel == .Destinations, true, if d is .Some(_) { .Open { panel: .Destinations } } else { .NewDestination })
+            let to = [d.title() for d in a.settings.targets()]
+            let title = if to.is_empty() { "Add destination" } else { cast.list_of(to) }
+            select(mut v, "destination", "Streams to: $title", if to.is_empty() { "plus" } else { "" }, title, DESTINATION_W, FOOT, a.panel == .Destinations, true, if to.is_empty() { .NewDestination } else { .Open { panel: .Destinations } })
             select(mut v, "quality", "Quality: ${a.settings.quality.label()}", "", a.settings.quality.label(), QUALITY_W, FOOT, a.panel == .Quality, true, .Open { panel: .Quality })
         }
         record_button(a, mut v)
         push(mut v, "push")
-        match a.stream.phase {
+        match a.stream.phase() {
             .Idle | .Failed { .. } => button(mut v, "start", "Start Streaming", .Fixed { pt: GO_W }, FOOT, .Main, a.can_start() || !a.has_source(), .Start)
             .Connecting { .. } => button(mut v, "cancel", "Cancel", .Fixed { pt: GO_W }, FOOT, .Quiet, true, .Stop)
             _ => stop_button(mut v, "stop", "Stop", GO_W, FOOT)
@@ -308,17 +319,24 @@ priv fn stop_button(mut v: ui.View<Msg>, key: str, label: str, w: f32, h: f32) {
 
 /// What is really going out, measured by the connection.
 priv fn numbers(a: App, mut v: ui.View<Msg>) {
-    let title = (a.settings.destination() ?? cast.Destination {}).title()
-    v.row("numbers", ui.Box { w: .Hug, gap: 22.0, align: .Center, pad: ui.Insets { left: 2.0 } }) { mut v =>
-        match a.stream.phase {
+    let several = a.stream.places.len() > 1
+    let room: f32 = if several { 170.0 } else { 200.0 }
+    let title = cast.list_of([p.title.clone() for p in a.stream.places])
+    v.row("numbers", ui.Box { w: .Hug, gap: if several { 14.0 } else { 22.0 }, align: .Center, pad: ui.Insets { left: 2.0 } }) { mut v =>
+        // With several destinations, each has its line in a list.
+        if several {
+            let n = a.stream.live_count()
+            select(mut v, "places", "Destinations: $n of ${a.stream.places.len()} live", "", "$n of ${a.stream.places.len()} live", 112.0, FOOT, a.panel == .Destinations, true, .Open { panel: .Destinations })
+        }
+        match a.stream.phase() {
             .Live => {
-                number(mut v, "rate", cast.bitrate(a.media.bitrate_kbps), "Sending", INK, 72.0)
-                let h = a.health()
+                number(mut v, "rate", cast.bitrate(a.sending()), "Sending", INK, 72.0)
+                let h = a.stream.health()
                 number(mut v, "health", h.label(), "Health", match h { .Good => GREEN, .Fair => ORANGE, .Poor => RED }, 40.0)
-                number(mut v, "dropped", "${a.media.frames_dropped}", "Dropped frames", INK, 100.0)
+                number(mut v, "dropped", "${a.dropped()}", if several { "Dropped" } else { "Dropped frames" }, INK, if several { 48.0 } else { 100.0 })
             }
             .Waiting { at } => number(mut v, "next", "${std.num.max(at - a.now, 0.0).to_u64() + 1} s", "Next try", INK, 80.0)
-            _ => number(mut v, "to", cut(mut v, title, 200.0, font(13.0, SEMI)), if a.stream.is_retrying() { "Reconnecting to" } else { "Connecting to" }, INK, 200.0)
+            _ => number(mut v, "to", cut(mut v, title, room, font(13.0, SEMI)), if a.stream.is_retrying() { "Reconnecting to" } else { "Connecting to" }, INK, room)
         }
     }
 }
