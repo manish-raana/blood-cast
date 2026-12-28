@@ -99,8 +99,10 @@ typedef struct BcStyle {
     int32_t  ripple, highlight, spotlight;
     int32_t  cam_mirror;
     float    cam_border, cam_shadow;
-    int32_t  cam_back;         /* behind the person: 0 what is there, 1 a little blurred, 2 blurred, 3 cam_a to cam_b, 4 the picture from bc_picture */
+    int32_t  cam_back;         /* behind the person: 0 what is there, 1 a little blurred, 2 blurred, 3 cam_a to cam_b, 4 the picture from bc_picture,
+                                  5 out of focus as through a lens, 6 further, with lights as discs */
     uint32_t cam_a, cam_b;
+    float    cam_dim;          /* how much darker it is behind the person with 1, 2, 5 and 6, 0 to 1 */
     float    cam_frame;        /* width of the coloured frame, as a share of the picture's height */
     uint32_t frame_a, frame_b;
     /* Touching up faces, each 0 to 1: smoother skin, more light, clearer eyes. */

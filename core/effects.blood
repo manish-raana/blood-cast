@@ -21,6 +21,12 @@ pub const LAYOUTS: [Layout; 6] = [.Full, .Floating, .Facecam, .Side, .Presenter,
 pub enum Room { Real, Soft, Blur, Graphite, Ember, Ocean, Picture }
 pub const ROOMS: [Room; 7] = [.Real, .Soft, .Blur, .Graphite, .Ember, .Ocean, .Picture]
 
+/// A ready-made way of showing the person, as phones have them. It decides what is behind them and how
+/// they are lit; `Room` counts while it is off.
+@derive(Copy, Eq, Show, std.Json)
+pub enum CamMode { None, Portrait, Bokeh, Studio, Stage, Mono }
+pub const CAM_MODES: [CamMode; 6] = [.None, .Portrait, .Bokeh, .Studio, .Stage, .Mono]
+
 /// The coloured frame around the webcam picture.
 @derive(Copy, Eq, Show, std.Json)
 pub enum Ring { None, White, Red, Ember, Ocean, Meadow }
@@ -72,6 +78,7 @@ pub struct Effects {
     cam_border: bool = true
     /// The webcam moves to another corner when the pointer works underneath it.
     cam_smart: bool = false
+    cam_mode: CamMode = .None
     room: Room = .Real
     /// The picture's file, for `Room.Picture`.
     room_picture: str = ""
@@ -97,6 +104,10 @@ pub fn Layout.label(l: Layout) -> str { match l { .Full => "Full screen", .Float
 pub fn Background.label(b: Background) -> str { match b { .None => "No background", .Graphite => "Graphite", .Ember => "Ember", .Ocean => "Ocean", .Blur => "Blurred screen", .Desktop => "Desktop picture", .Picture => "Your own picture" } }
 pub fn Room.label(r: Room) -> str { match r { .Real => "Your real background", .Soft => "Light blur", .Blur => "Strong blur", .Graphite => "Graphite", .Ember => "Ember", .Ocean => "Ocean", .Picture => "Your own picture" } }
 pub fn Room.colors(r: Room) -> (u32, u32) { match r { .Ember => Background.Ember.colors(), .Ocean => Background.Ocean.colors(), _ => Background.Graphite.colors() } }
+pub fn CamMode.label(m: CamMode) -> str { match m { .None => "Normal", .Portrait => "Portrait", .Bokeh => "Bokeh", .Studio => "Studio", .Stage => "Stage", .Mono => "Stage Mono" } }
+pub fn CamMode.about(m: CamMode) -> str { match m { .None => "", .Portrait => "Soft background", .Bokeh => "Lights become discs", .Studio => "Brighter face", .Stage => "Black background", .Mono => "Black and white" } }
+/// The light it puts on the face, whatever the face filters say.
+pub fn CamMode.light(m: CamMode) -> Touch { match m { .Studio => .Strong, .Stage | .Mono => .Light, _ => .Off } }
 pub fn Ring.label(r: Ring) -> str { match r { .None => "No frame", .White => "White", .Red => "Red", .Ember => "Ember", .Ocean => "Ocean", .Meadow => "Meadow" } }
 pub fn Ring.colors(r: Ring) -> (u32, u32) {
     match r {

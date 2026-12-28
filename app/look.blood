@@ -43,7 +43,8 @@ pub fn style_of(s: cast.Settings, access: Access) -> Style {
     // A layout with space around the screen never leaves it plain black by accident.
     let bare = e.background == .None && e.layout != .Full
     let (c, d) = cast.Background.Graphite.colors()
-    let (room_a, room_b) = e.room.colors()
+    let stage = e.cam_mode == .Stage || e.cam_mode == .Mono
+    let (room_a, room_b) = if stage { (0x161618u32, 0x040405u32) } else { e.room.colors() }
     let (ring_a, ring_b) = e.ring.colors()
     Style {
         background: if bare { 2i32 } else { match e.background { .None => 0i32, .Graphite | .Ember | .Ocean => 2i32, .Blur => 3i32, .Desktop | .Picture => 4i32 } }
@@ -60,16 +61,22 @@ pub fn style_of(s: cast.Settings, access: Access) -> Style {
         // The thin line would only blur the inside of a coloured frame.
         cam_border: if e.cam_border && e.ring == .None { 0.22 } else { 0.0 }
         cam_shadow: if e.cam_shadow { 0.4 } else { 0.0 }
-        cam_back: match e.room { .Real => 0i32, .Soft => 1i32, .Blur => 2i32, .Picture => if e.room_picture.is_empty() { 3i32 } else { 4i32 }, _ => 3i32 }
+        cam_back: match e.cam_mode {
+            .Portrait | .Studio => 5i32
+            .Bokeh => 6i32
+            .Stage | .Mono => 3i32
+            .None => match e.room { .Real => 0i32, .Soft => 1i32, .Blur => 2i32, .Picture => if e.room_picture.is_empty() { 3i32 } else { 4i32 }, _ => 3i32 }
+        }
+        cam_dim: if e.cam_mode == .Studio { 0.4 } else { 0.0 }
         cam_a: room_a
         cam_b: room_b
         cam_frame: if e.ring == .None { 0.0 } else { 0.011 }
         frame_a: ring_a
         frame_b: ring_b
         cam_skin: e.skin.amount()
-        cam_glow: e.glow.amount()
+        cam_glow: std.num.max(e.glow.amount(), e.cam_mode.light().amount())
         cam_eyes: if e.eyes { 1.0 } else { 0.0 }
-        cam_look: match e.look { .None => 0i32, .Warm => 1i32, .Rosy => 2i32, .Fresh => 3i32, .Film => 4i32, .Mono => 5i32 }
+        cam_look: if e.cam_mode == .Mono { 5i32 } else { match e.look { .None => 0i32, .Warm => 1i32, .Rosy => 2i32, .Fresh => 3i32, .Film => 4i32, .Mono => 5i32 } }
         keys: flag(e.keys && access.keys == 1i32)
         keys_size: e.keys_size
     }

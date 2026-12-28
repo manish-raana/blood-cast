@@ -810,3 +810,38 @@ test "choosing a face filter changes the picture at once" {
     step(mut a, .Effects { to: cast.Effects { skin: .Strong, ..a.settings.effects.clone() } })
     assert a.settings.effects.touches() && did(a, "style") == 1
 }
+
+test "a camera mode decides the background, and none of them shows the real one" {
+    let s = cast.Settings {}
+    for m in cast.CAM_MODES { s.effects.cam_mode = m; assert (style_of(s, Access {}).cam_back == 0i32) == (m == .None) }
+    s.effects.cam_mode = .Mono
+    s.effects.look = .Warm
+    let st = style_of(s, Access {})
+    assert st.cam_look == 5i32 && st.cam_glow > 0.0f32
+    // Studio lights the face, but never less than the person asked for.
+    s.effects.cam_mode = .Stage
+    s.effects.glow = .Strong
+    assert style_of(s, Access {}).cam_glow == 1.0f32
+}
+
+test "leaving a camera mode goes back to the chosen background" {
+    let a = ready()
+    step(mut a, .Effects { to: cast.Effects { room: .Blur, ..a.settings.effects.clone() } })
+    step(mut a, .Effects { to: cast.Effects { cam_mode: .Portrait, ..a.settings.effects.clone() } })
+    assert style_of(a.settings, a.access).cam_back == 5i32 && a.settings.effects.room == .Blur
+    step(mut a, .Effects { to: cast.Effects { cam_mode: .None, ..a.settings.effects.clone() } })
+    assert style_of(a.settings, a.access).cam_back == 2i32
+}
+
+test "a background replaces a camera mode, but not before its picture is there" {
+    let a = ready()
+    step(mut a, .Effects { to: cast.Effects { cam_mode: .Bokeh, ..a.settings.effects.clone() } })
+    // The person may still cancel, and must not be left with their real room.
+    step(mut a, .Effects { to: cast.Effects { cam_mode: .None, room: .Picture, ..a.settings.effects.clone() } })
+    assert a.settings.effects.cam_mode == .Bokeh && did(a, "pickroom") == 1
+    step(mut a, .RoomFile { path: "/tmp/room.png" })
+    assert a.settings.effects.cam_mode == .None && a.settings.effects.room == .Picture
+    step(mut a, .Effects { to: cast.Effects { cam_mode: .Stage, ..a.settings.effects.clone() } })
+    step(mut a, .Effects { to: cast.Effects { room: .Ocean, ..a.settings.effects.clone() } })
+    assert a.settings.effects.cam_mode == .None && a.settings.effects.room == .Ocean
+}

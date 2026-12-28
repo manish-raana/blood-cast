@@ -8,7 +8,7 @@ pub const NAME: str = "BloodCast"
 
 /// What is open over the window.
 @derive(Copy, Eq, Show)
-pub enum Panel { None, Sources, Camera, CameraFace, CameraMore, Mic, Destinations, Edit, Quality, Effects, More, Recording, Settings, Apps, Quit }
+pub enum Panel { None, Sources, Camera, CameraMode, CameraFace, CameraMore, Mic, Destinations, Edit, Quality, Effects, More, Recording, Settings, Apps, Quit }
 
 /// The source the person picked.
 @derive(Eq, Show)
@@ -484,7 +484,14 @@ priv fn change_effects(mut a: App, move to: cast.Effects) {
     // Your own picture becomes the background once there is one.
     let ask_picture = to.background == .Picture && to.picture.is_empty()
     if ask_picture { to.background = was.background; a.todo.push(.PickPicture) }
-    if to.room == .Picture && to.room_picture.is_empty() { to.room = was.room; a.todo.push(.PickRoom) }
+    // Choosing a background leaves the mode that would have hidden it.
+    if to.room != was.room && to.cam_mode == was.cam_mode { to.cam_mode = .None }
+    if to.room == .Picture && to.room_picture.is_empty() {
+        // Until there is one, nothing changes: whoever cancels must not end up with their real room.
+        to.room = was.room
+        to.cam_mode = was.cam_mode
+        a.todo.push(.PickRoom)
+    }
     // The encoder's picture has one shape from start to end.
     if (was.layout == .Vertical) != (to.layout == .Vertical) {
         if a.is_busy() { warn(mut a, "Stop first to change between wide and vertical.", .None); return }
@@ -762,6 +769,7 @@ pub fn step(mut a: App, move msg: Msg) {
         .RoomFile { path } => {
             a.settings.effects.room_picture = path
             a.settings.effects.room = .Picture
+            a.settings.effects.cam_mode = .None
             a.todo.push(.RoomPicture)
             a.todo.push(.Style)
             keep(mut a)

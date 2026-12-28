@@ -15,7 +15,7 @@ or to several of them at once. Or just record it to your Mac.
 *Recorded with BloodCast. The window is a demo and its two clicks are scripted. The zoom, cursor and background are the app's own.*
 
 > [!NOTE]
-> **This is an early version, 0.4.0.** It has been tested with servers on the same Mac, but not yet with a real X,
+> **This is an early version, 0.5.0.** It has been tested with servers on the same Mac, but not yet with a real X,
 > YouTube or Twitch account. [PROGRESS.md](PROGRESS.md) lists what has been checked and what hasn't.
 
 ## What it does
@@ -28,6 +28,9 @@ vertical video, and you can switch between most of them while live.
 **Brings you in.** Your webcam can be a circle or a rounded frame, anywhere you drag it. It can move aside when you work underneath it.
 Blur what is behind you or replace it with a colour or your own picture, and add a coloured frame. Switch to **only your camera** and
 back while live with ⌃⌥C.
+
+**Has camera modes.** Portrait softens what is behind you as a camera lens would, and Bokeh turns lights there into round discs. Studio
+darkens the background and lights your face. Stage puts you in front of black, in colour or in black and white.
 
 **Flatters your face.** Face filters even out the skin, add some light and clear up the eyes, as lightly or strongly as you like. Five
 colour looks go from warm to black and white. They go by your own skin colour and never change the shape of your face.
@@ -55,7 +58,8 @@ others carry on while it reconnects.
 - **Privacy delay.** Experimental and off by default. It sends the stream 3 to 5 seconds late, so privacy mode can also discard what
   hasn't gone out yet.
 - **Your room stays yours.** You are told apart from your background on this Mac, by macOS itself. While that isn't possible, all of your
-  camera picture is blurred.
+  camera picture is blurred. To hide a room, use the strong blur, Stage or a replaced background. Portrait, Bokeh and Studio are for
+  looks, and large things behind you can still be made out.
 - **Your key stays yours.** Stream keys are kept in the macOS Keychain, never in a settings file or a log.
 
 No account, no cloud, no tracking. BloodCast connects only to the servers you enter.
@@ -130,6 +134,8 @@ Each part on its own, without a window, drawing a test picture at 30 frames a se
 
 Blurring or replacing the background behind you comes on top. In a separate measurement, a webcam in the corner went from 7.7% to 11.1%
 of a core, and one that fills the picture from 12% to 35%, because it needs a finer outline. The Neural Engine's work isn't in these numbers.
+
+The camera modes cost about as much as the strong blur. Portrait and Bokeh take 3 to 4 ms longer to draw when the webcam fills the picture.
 
 Face filters add another 6 to 9% of a core while you sit still, and up to about 25% while you move. The colour looks cost nothing that
 could be measured.

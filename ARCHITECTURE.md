@@ -38,7 +38,7 @@ native/  Swift  capture, GPU drawing, encoding, recording, RTMP, menu bar item
 | RTMP and RTMPS | Swift | `Publisher.swift`: HaishinKit 2.3.3 |
 | Menu bar item, clicks in the title bar | Swift | `Host.swift` |
 
-About 4,400 lines are Blood and 3,450 are Swift, without tests.
+About 4,450 lines are Blood and 3,500 are Swift, without tests.
 
 Why Swift at all: Blood 0.0.23 has no capture, no encoders, no menu bar items and no audited TLS. Keychain access did not
 need it, because Blood has that. [docs/BLOOD.md](docs/BLOOD.md) lists every gap and its workaround.
@@ -93,6 +93,11 @@ destinations, only the slow connection skips to a later keyframe. The recording 
 When the background is blurred or replaced, each webcam picture goes to Vision first and is drawn together with its own outline, never
 with an older one. The outline is quick and coarse for a small webcam picture, finer for a large one, and quick again on a Mac that
 can't keep up. Without an outline the whole webcam picture is blurred, and reduced effects under load never take the blur away.
+
+The camera modes are settings for the same parts: what is behind the person, how dark it is, the light on the face and the colour look.
+`look.blood` puts them together. For Portrait, Bokeh and Studio the background is blurred in the shape of a lens: each point becomes an
+even disc. A camera cuts lights off at white, so near-white points count for more, or they would fade away instead of glowing. The
+person is left out of the blur, so they leave no halo. A mode hides the chosen background but doesn't forget it.
 
 "Only my camera" keeps the screen's place in the layout, but doesn't draw it. If the webcam goes away or privacy mode hides it, viewers
 get the privacy screen, not the screen that was behind it.

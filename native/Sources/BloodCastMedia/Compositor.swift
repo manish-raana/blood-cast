@@ -171,7 +171,11 @@ final class Compositor {
                 let old = CVBufferCopyAttachment(camera, kCVImageBufferYCbCrMatrixKey, nil).map { CFEqual($0, kCVImageBufferYCbCrMatrix_ITU_R_601_4) } ?? false
                 if let y = load(camera, 0), let c = load(camera, 1) { face = (Layer(kind: old ? 3 : 2), [y, c, person]) }
             } else if let t = load(camera) { face = (Layer(kind: 1), [t, nil, person]) }
-            if let f = face, s.style.cam_back != 0, person == nil || s.style.cam_back <= 2 {
+            if let f = face, person != nil, s.style.cam_back >= 5 {
+                var l = f.0
+                l.masked = 2
+                behind = lens(l, f.1, s.style.cam_back == 6, s.at.cam.h > 0.55 ? (800, 450) : (480, 270), commands, pipe)
+            } else if let f = face, s.style.cam_back != 0, person == nil || s.style.cam_back <= 2 {
                 var l = f.0
                 l.masked = person == nil ? 0 : 2
                 behind = blur(l, f.1, (320, 180), person != nil && s.style.cam_back == 1 ? 4 : 11, commands, pipe)
@@ -289,7 +293,7 @@ final class Compositor {
             shadow(outer, r + t, s.style.cam_shadow * Float(s.at.cam_alpha) * share)
             if t > 0 { draw(Layer(box: outer, color: color(s.style.frame_a), color2: color(s.style.frame_b), radius: r + t, alpha: alpha, kind: 0)) }
             // Then what is behind the person, and the person, or simply the picture.
-            if let behind { draw(Layer(box: b, uv: uv, radius: r, alpha: alpha, kind: 9, face: touch.look != 0 ? 2 : 0), behind) }
+            if let behind { draw(Layer(box: b, uv: uv, radius: r, soft: face.1[2] == nil ? 0 : s.style.cam_dim, alpha: alpha, kind: 9, face: touch.look != 0 ? 2 : 0), behind) }
             else if s.style.cam_back == 4, let p = roomPicture(), let t = load(p) {
                 let k = max(b.z / 1280, b.w / 720), tw = b.z / k / 1280, th = b.w / k / 720
                 draw(Layer(box: b, uv: SIMD4((1 - tw) / 2, (1 - th) / 2, tw, th), radius: r, alpha: alpha, kind: 1), t)
@@ -351,6 +355,17 @@ final class Compositor {
         soften[sigma] = lens
         lens.encode(commandBuffer: commands, sourceTexture: to.from, destinationTexture: to.to)
         return to.to
+    }
+
+    /// What is behind the person, out of focus as a camera's lens would leave it. `wide` is a lens that is open
+    /// further, which turns lights into discs.
+    private func lens(_ layer: Layer, _ from: [MTLTexture?], _ wide: Bool, _ size: (Int, Int), _ commands: MTLCommandBuffer, _ pipe: MTLRenderPipelineState) -> MTLTexture? {
+        guard let t = shrunk(layer, from, size, commands, pipe) else { return nil }
+        let r: Float = wide ? 0.05 : 0.034, glow: Float = wide ? 45 : 5, aspect = Float(size.0) / Float(size.1)
+        render(Layer(color: SIMD4(r / aspect, r, glow, wide ? 144 : 96), kind: 11), [t.from], t.to, commands, pipe)
+        // The second time only closes the gaps between the first one's samples.
+        render(Layer(color: SIMD4(r * 0.16 / aspect, r * 0.16, 0, 16), kind: 11), [t.to], t.from, commands, pipe)
+        return t.from
     }
 
     /// The webcam picture without its small marks, for skin. Edges stay where they are.

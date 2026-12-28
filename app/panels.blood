@@ -20,9 +20,10 @@ priv fn panels(a: App, mut v: ui.View<Msg>) {
             let lines: f32 = 0.0
             for d in a.devices { if d.video { lines += 1.0 } }
             let room = a.win_h - up - 10.0
-            if 284.0 + lines * 33.0 <= room { pop(mut v, camera_x(), up, EFFECTS_W) { mut v => camera_menu(a, mut v) } }
+            if 317.0 + lines * 33.0 <= room { pop(mut v, camera_x(), up, EFFECTS_W) { mut v => camera_menu(a, mut v) } }
             else { v.col("place", ui.Box { justify: .End, pad: ui.Insets { left: camera_x(), bottom: up }, ..ui.Box.fill() }) { mut v => card(mut v, EFFECTS_W, room) { mut v => v.scroll("all", ui.Box { gap: 1.0, ..ui.Box.fill() }) { mut v => camera_menu(a, mut v) } } } }
         }
+        .CameraMode => pop(mut v, camera_x(), up, EFFECTS_W) { mut v => camera_mode(a, mut v) }
         .CameraFace => pop(mut v, camera_x(), up, EFFECTS_W) { mut v => camera_face(a, mut v) }
         .CameraMore => pop(mut v, camera_x(), up, EFFECTS_W) { mut v => camera_more(a, mut v) }
         .Mic => pop(mut v, mic_x(), up, 260.0) { mut v => mic_menu(a, mut v) }
@@ -90,12 +91,13 @@ priv fn camera_menu(a: App, mut v: ui.View<Msg>) {
     let o = a.settings.overlay
     let e = a.settings.effects
     switch_row(mut v, "face", "Only my camera  ${FACE.label()}", LINE_W, a.facing, .Face)
+    onward(mut v, "mode", "Camera mode…", e.cam_mode.label(), LINE_W, .Open { panel: .CameraMode })
     onward(mut v, "filters", "Face filters…", if e.touches() || e.look != .None { "On" } else { "Off" }, LINE_W, .Open { panel: .CameraFace })
     named(mut v, "room", "Background") { mut v =>
         for r in cast.ROOMS {
             let (c, _) = r.colors()
             let plain = r == .Graphite || r == .Ember || r == .Ocean
-            colored(mut v, "Webcam background: ${r.label()}", if plain { c } else { RAISED }, match r { .Real => "slash.circle", .Soft => "drop", .Blur => "drop.fill", .Picture => "photo", _ => "" }, r == e.room, .Effects { to: cast.Effects { room: r, ..e.clone() } })
+            colored(mut v, "Webcam background: ${r.label()}", if plain { c } else { RAISED }, match r { .Real => "slash.circle", .Soft => "drop", .Blur => "drop.fill", .Picture => "photo", _ => "" }, r == e.room && e.cam_mode == .None, .Effects { to: cast.Effects { room: r, cam_mode: .None, ..e.clone() } })
         }
     }
     named(mut v, "ring", "Frame") { mut v =>
@@ -110,6 +112,19 @@ priv fn camera_menu(a: App, mut v: ui.View<Msg>) {
     named(mut v, "size", "Size") { mut v => segments(mut v, "pick", ["Small", "Medium", "Large"], match o.scale { .Small => 0, .Medium => 1, .Large => 2 }, 210.0, { i => .Size { scale: if i == 0 { .Small } else if i == 1 { .Medium } else { .Large } } }) }
     rule(mut v, "rule2")
     onward(mut v, "more", "More…", "", LINE_W, .Open { panel: .CameraMore })
+}
+
+priv fn camera_mode(a: App, mut v: ui.View<Msg>) {
+    let e = a.settings.effects
+    v.row("top", ui.Box { h: .Fixed { pt: 34.0 }, gap: 4.0, align: .Center }) { mut v =>
+        icon_button(mut v, "back", "chevron.left", "Back to Camera", 28.0, 11.0, DIM, .Bare, .Open { panel: .Camera })
+        say(mut v, "title", "Camera mode", 13.0, SEMI, INK)
+    }
+    for m in cast.CAM_MODES { choice(mut v, m.label(), m.label(), m.about(), LINE_W, m == e.cam_mode, .Effects { to: cast.Effects { cam_mode: m, ..e.clone() } }) }
+    if !a.settings.camera_on { about(mut v, "You'll see these once your camera is on.") }
+    // These are for looks: a poster behind you may still be readable.
+    else if e.cam_mode == .Portrait || e.cam_mode == .Bokeh || e.cam_mode == .Studio { about(mut v, "To hide your room, use Strong blur or Stage.") }
+    else if e.cam_mode == .None && e.room != .Real { about(mut v, "Normal keeps the background you chose.") }
 }
 
 priv fn camera_face(a: App, mut v: ui.View<Msg>) {

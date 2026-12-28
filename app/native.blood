@@ -67,6 +67,7 @@ pub struct Style {
     cam_back: i32 = 0i32
     cam_a: u32 = 0u32
     cam_b: u32 = 0u32
+    cam_dim: f32 = 0.0
     cam_frame: f32 = 0.0
     frame_a: u32 = 0u32
     frame_b: u32 = 0u32

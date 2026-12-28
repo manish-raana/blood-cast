@@ -90,7 +90,8 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
 
 /// A made-up camera for automated tests: left half red, right half blue. It is only offered when
 /// BLOODCAST_TEST_CAMERA is set, so tests of the webcam need no real camera and no permission. With
-/// the value "dark" it never sends a picture, and with "person" a green figure sits in front of stripes.
+/// the value "dark" it never sends a picture, and with "person" a green figure sits in front of stripes,
+/// or with "lights" in front of small lamps in the dark.
 enum TestCamera {
     static let id = "bloodcast-test-camera"
     /// With the path of a picture, it shows that. `scripts/face.swift` draws one with a face.
@@ -102,7 +103,7 @@ enum TestCamera {
         c.fillEllipse(in: CGRect(x: 380, y: -260, width: 520, height: 520))
     }
     /// Vision only finds real people, so the figure brings its own outline.
-    nonisolated(unsafe) static let outline: CVPixelBuffer? = kind != "person" ? nil : {
+    nonisolated(unsafe) static let outline: CVPixelBuffer? = kind != "person" && kind != "lights" ? nil : {
         var made: CVPixelBuffer?
         CVPixelBufferCreate(nil, 1280, 720, kCVPixelFormatType_OneComponent8, [kCVPixelBufferIOSurfacePropertiesKey: [:], kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &made)
         guard let b = made else { return nil }
@@ -118,6 +119,15 @@ enum TestCamera {
         let picture = drawn(1280, 720) { c in
             if let kind, kind.contains("/"), let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: kind) as CFURL, nil), let i = CGImageSourceCreateImageAtIndex(src, 0, nil) {
                 c.draw(i, in: CGRect(x: 0, y: 0, width: 1280, height: 720))
+                return
+            }
+            if kind == "lights" {
+                c.setFillColor(CGColor(red: 0.1, green: 0.12, blue: 0.2, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: 1280, height: 720))
+                for i in 0..<4 { for j in 0..<4 {
+                    c.setFillColor(j % 2 == 0 ? CGColor(red: 1, green: 1, blue: 1, alpha: 1) : CGColor(red: 1, green: 0.8, blue: 0.4, alpha: 1))
+                    c.fillEllipse(in: CGRect(x: 94 + (i < 2 ? i : i + 5) * 154, y: 112 + j * 160, width: 12, height: 12))
+                } }
+                c.setFillColor(CGColor(red: 0, green: 1, blue: 0, alpha: 1)); figure(c)
                 return
             }
             let step = kind == "person" ? 40 : 640

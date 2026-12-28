@@ -158,7 +158,7 @@ fragment float4 paint(Point i [[stage_in]], constant Layer &l [[buffer(0)]], tex
     case 9: {                                  // a blurred picture with the person left out of it
         constexpr sampler s(filter::linear, address::clamp_to_edge);
         float4 q = a.sample(s, i.uv, level(0));
-        c = float4(q.rgb / max(q.a, 0.004), 1);
+        c = float4(q.rgb / max(q.a, 0.004) * (1 - l.soft), 1);
         break; }
     case 10: {                                 // one direction of a blur that stops at edges
         constexpr sampler s(filter::linear, address::clamp_to_edge);
@@ -170,6 +170,24 @@ fragment float4 paint(Point i [[stage_in]], constant Layer &l [[buffer(0)]], tex
             sum += q * w; all += w;
         }
         c = float4(sum / all, 1);
+        break; }
+    case 11: {                                 // out of focus as through a lens: every point becomes a disc
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        int n = int(l.color.w);
+        float4 sum = 0;
+        float part = 0;
+        for (int k = 0; k < n; k++) {
+            float r = sqrt((k + 0.5) / n), t = k * 2.399963;
+            float4 q = a.sample(s, i.uv + float2(cos(t), sin(t)) * r * l.color.xy, level(0));
+            // Lights are far brighter than the white they are cut off at, so they count for more. That makes
+            // them discs, while a plain wall keeps its colour.
+            float3 p = q.rgb / max(q.a, 0.004);
+            float high = max(p.r, max(p.g, p.b)), low = min(p.r, min(p.g, p.b));
+            float w = q.a * (1 + l.color.z * smoothstep(0.6, 0.95, high) * (0.2 + 0.8 * low / max(high, 0.01)));
+            sum += float4(p * w, w);
+            part += q.a;
+        }
+        c = float4(sum.rgb / max(sum.a, 0.0001), 1) * (part / n);
         break; }
     default: {                                 // a filled circle with a soft edge
         float r = length(i.unit - 0.5) * 2;

@@ -361,15 +361,54 @@ def rooms(c, port):
     c.that(ring[1] > 140 and ring[1] > ring[2] + 25, f"the coloured frame is there: {tuple(ring)}")
 
 
-def nobody(c, port):
+def nobody(c, port, limit, **back):
     """The real person finder, on a picture without a person: everything has to be blurred."""
-    fs = big(record(c, "--camera", "rounded", "--look", look(c, effects={"zoom": False, "room": "Blur"}), seconds=7))
+    fs = big(record(c, "--camera", "rounded", "--look", look(c, effects={"zoom": False, **back}), seconds=7))
     def edge(f):
         y, x0 = 270, 640 - 192 - 12.6
         row = [f[(y * 640 + int(x0 + u)) * 3] for u in range(66, 126)]
         return max(abs(a - b) for a, b in zip(row, row[1:]))
     worst = max(edge(f) for t, f in fs)
-    c.that(worst < 40, f"the edge between the two halves is never sharp: {worst} from one pixel to the next at most")
+    # As it is, the edge is 166. A lens leaves it steeper than the strong blur does.
+    c.that(worst < limit, f"the edge between the two halves is never sharp: {worst} from one pixel to the next at most")
+
+
+def modes(c, port):
+    """Each camera mode with a person in front of stripes, filling the picture, and then in front of lamps."""
+    def file(n, **kw):
+        path = f"{DIR}/{c.name}-{n}.json"
+        json.dump({"camera_on": True, "effects": {"zoom": False, **kw}, "overlay": {"mirror": False}}, open(path, "w"))
+        return path
+    names = ["None", "Portrait", "Bokeh", "Studio", "Stage", "Mono"]
+    # The last one turns the modes off again, with a blurred background chosen before.
+    lines = ["0 face on"] + [f"{1 + i:.1f} look {file(n, cam_mode=n)}" for i, n in enumerate(names)] + [f"7 look {file('Back', cam_mode='None', room='Blur')}"]
+    fs = big(record(c, "--camera", "rounded", "--look", file("None"), "--script", script(c, *lines), seconds=8.5, who="person"))
+    seen = {n: next(f for t, f in fs if t > 1.8 + i) for i, n in enumerate(names + ["Back"])}
+    def at(f, x, y): return f[(y * 640 + x) * 3:][:3]
+    def sharp(f): return max(abs(p[0] - q[0]) for x in range(30, 160) for p, q in [(at(f, x, 40), at(f, x + 1, 40))])
+    def light(p): return 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
+    s = {n: sharp(f) for n, f in seen.items()}
+    c.that(s["None"] > 150 and s["Bokeh"] < s["Portrait"] < 60 and max(s["Studio"], s["Stage"], s["Mono"], s["Back"]) < 60, "the sharpest edge behind the person: " + ", ".join(f"{n} {v}" for n, v in s.items()))
+    bare = [t for t, f in fs if t > 2.2 and sharp(f) > 70]
+    c.that(not bare, f"{len(bare)} pictures with the real background once a mode is on, also between two modes and after them")
+    person = [at(seen[n], 320, 330) for n in ("None", "Portrait", "Bokeh", "Studio", "Stage")]
+    c.that(all(p[1] > 200 and p[0] < 60 and p[2] < 60 for p in person), "the person stays as they are")
+    dark = {n: sum(light(at(seen[n], x, 40)) for x in range(30, 160)) / 130 for n in names}
+    c.that(dark["Studio"] < dark["Portrait"] * 0.75 and dark["Stage"] < 25 and dark["Mono"] < 25, f"it is darker behind them: {dark['Portrait']:.0f} for Portrait, {dark['Studio']:.0f} for Studio, {dark['Stage']:.0f} for Stage")
+    p = at(seen["Mono"], 320, 330)
+    c.that(max(p) - min(p) < 8 and p[0] > 100, f"and without colour in Stage Mono: {tuple(p)}")
+
+
+def lamps(c, port):
+    """Small lamps in the dark: Bokeh turns them into even discs with a clear edge, in their own colour."""
+    path = look(c, camera_on=True, overlay={"mirror": False}, effects={"zoom": False, "cam_mode": "Bokeh"})
+    f = big(record(c, "--camera", "rounded", "--look", path, "--script", script(c, "0 face on"), seconds=4, who="lights"))[-3][1]
+    def at(x, y): return f[(y * 640 + x) * 3:][:3]
+    def ring(x, y, r): return [sum(at(x + int(r * math.cos(a)), y + int(r * math.sin(a)))) / 3 for a in (k * math.pi / 8 for k in range(16))]
+    inner, middle, outer = (ring(47, 304, r) for r in (4, 12, 30))
+    c.that(min(inner + middle) > max(outer) * 2 and max(inner + middle) - min(inner + middle) < 40, f"a lamp is a disc: {min(inner):.0f} in the middle, {min(middle):.0f} further out, {max(outer):.0f} around it")
+    warm = at(47, 224)
+    c.that(warm[0] > warm[2] + 20, f"a warm lamp stays warm: {tuple(warm)}")
 
 
 FILTERS = ["None", "Warm", "Rosy", "Fresh", "Film", "Mono"]
@@ -750,7 +789,10 @@ CASES = {
     "late-gpu": lambda c: late(c, 0),
     "webcam-aside": lambda c: aside(c, 0),
     "backgrounds": lambda c: rooms(c, 0),
-    "nobody": lambda c: nobody(c, 0),
+    "nobody": lambda c: nobody(c, 0, 40, room="Blur"),
+    "nobody-bokeh": lambda c: nobody(c, 0, 60, cam_mode="Bokeh"),
+    "modes": lambda c: modes(c, 0),
+    "lamps": lambda c: lamps(c, 0),
     "filters-light": lambda c: filters(c, "light", 0),
     "filters-dark": lambda c: filters(c, "dark", 0),
     "filters-tilted": lambda c: filters(c, "dark", 18),

@@ -196,7 +196,7 @@ priv fn controls(a: App, mut v: ui.View<Msg>) {
         let title = if a.has_source() { a.source.title.clone() } else { "Choose a screen" }
         let name = if a.source.kind == WINDOW { "macwindow" } else if a.source.kind == APP { "app.dashed" } else { "display" }
         select(mut v, "source", "Screen to share: $title", name, title, SOURCE_W, BAR, a.panel == .Sources, true, .Open { panel: .Sources })
-        device_button(mut v, "camera", if a.settings.camera_on { "video.fill" } else { "video.slash" }, "Camera, ${on_off(a.settings.camera_on)}", "Choose a camera", CAMERA_W, a.settings.camera_on, 0.0, false, a.panel == .Camera || a.panel == .CameraFace || a.panel == .CameraMore, .CameraOnOff, .Open { panel: .Camera })
+        device_button(mut v, "camera", if a.settings.camera_on { "video.fill" } else { "video.slash" }, "Camera, ${on_off(a.settings.camera_on)}", "Choose a camera", CAMERA_W, a.settings.camera_on, 0.0, false, a.panel == .Camera || a.panel == .CameraMode || a.panel == .CameraFace || a.panel == .CameraMore, .CameraOnOff, .Open { panel: .Camera })
         let heard = !a.is_quiet()
         device_button(mut v, "mic", if heard { "mic.fill" } else { "mic.slash" }, "Microphone, ${on_off(heard)}", "Choose a microphone", MIC_W, heard, if heard { a.media.mic_level } else { 0.0 }, true, a.panel == .Mic, .MicOnOff, .Open { panel: .Mic })
         let sound = a.settings.computer_sound

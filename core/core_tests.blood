@@ -237,3 +237,10 @@ test "settings from before the face filters have them off, and new ones are kept
     let t = read_settings(std.json.encode(s))
     assert t.effects == s.effects && t.effects.touches()
 }
+
+test "settings from before the camera modes have none, and a new one is kept" {
+    let s = read_settings("{\"effects\":{\"room\":\"Ocean\",\"mode\":\"Follow\"}}")
+    assert s.effects.cam_mode == .None && s.effects.room == .Ocean && s.effects.mode == .Follow
+    s.effects.cam_mode = .Bokeh
+    assert read_settings(std.json.encode(s)).effects == s.effects
+}

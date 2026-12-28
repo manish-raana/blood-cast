@@ -1,6 +1,8 @@
 # Progress
 
-Version 0.4.0. Last updated 28 December 2026.
+Version 0.5.0. Last updated 28 December 2026.
+
+**New in 0.5:** camera modes: Portrait, Bokeh, Studio, Stage and Stage Mono.
 
 **New in 0.4:** the background behind the person blurred or replaced, coloured frames, only the webcam, and face filters.
 
@@ -17,6 +19,7 @@ Version 0.4.0. Last updated 28 December 2026.
 | P4 | Recording with or without a stream, cursor and zoom data, markers | Done. No separate tracks |
 | P5 | Webcam moves out of the way | Done |
 | P5 | Face filters: smoother skin, light, clearer eyes, five colour looks | Done with drawn faces. Not judged on a real one |
+| P5 | Camera modes: Portrait, Bokeh, Studio, Stage, Stage Mono | Done with a made-up person. Not judged on a real one |
 | P5 | Webcam background, frames, only the webcam | Done with a made-up person. Not judged on a real face |
 | P5 | Privacy delay of 3 to 5 seconds | Built, **experimental**, off by default. Tested with local servers only |
 | P5 | Several destinations at once | Done against local servers |
@@ -28,9 +31,9 @@ Not planned: timeline or editor, scenes, accounts, cloud, analytics, subscriptio
 
 Automatically, on the current code:
 
-- **128 unit tests:** zoom and layout maths, coordinates at the edges, shortcut rules, stream states, several destinations, settings, lost devices,
+- **132 unit tests:** zoom and layout maths, coordinates at the edges, shortcut rules, stream states, several destinations, settings, lost devices,
   privacy and its delay, protected apps, recording rules
-- **30 streams and recordings on this Mac,** measured from the received video:
+- **33 streams and recordings on this Mac,** measured from the received video:
   - 30.00 and 60.00 frames a second, constant bitrate, keyframes, sound within 40 ms of the picture
   - A click zooms to 1.6 times in the stream and in the recording. Both hold the same encoded pictures
   - The view never shows an empty edge, and never jumps between two pictures
@@ -50,11 +53,13 @@ Automatically, on the current code:
   - A drawn person in front of stripes: the person stays the same, the stripes lose their contrast (254 as they are, 135 with the light
     blur, 1 with the strong one), and no picture shows them sharp once they are hidden
   - Vision itself, on a webcam picture without a person: all of it is blurred from the first picture on
+  - Camera modes with the drawn person: the person stays the same, and no picture shows the real background, not between two modes and not
+    after them. In Bokeh a small lamp becomes an even disc in its own colour. Without a person, all of the picture is out of focus
   - Only the webcam: no picture of the screen, not even when the webcam is turned off or privacy mode hides it
   - Face filters on a drawn face, in light and dark skin and with a tilted head: the marks lose half or more of their contrast, the skin
     keeps its colour and gets 8 to 16% brighter at most, mouth, nostrils, brows and pupils stay, and the room behind doesn't change.
     Without a face nothing changes
-- **The release build:** the same 30 also pass with the program inside `build/BloodCast.app`
+- **The release build:** the same 33 also pass with the program inside `build/BloodCast.app`
 - **Protected apps, on the real display:** the test window is in 92 of 240 pictures without protection, and in none of 239 with it
 
 Once, with scripts that aren't in the project, for the privacy delay:
@@ -100,6 +105,7 @@ the second fix below. That much load hasn't been repeated since; the test with a
   every 2 seconds, which it gets together with other services
 - **RTMPS to a trusted server.** Only the refusal was tested
 - **Whether the face filters look good on a real face,** with a beard, glasses, strong make-up or poor light
+- **How the camera modes look on a real person** in a real room
 - **How clean the outline is around a real person,** with hair, glasses, headphones or poor light. macOS doesn't take a drawing for a
   person, so the tests bring their own outline
 - **A real webcam on a stream.** One was turned on and shown in the preview, nothing more. A real microphone, and unplugging either
@@ -118,6 +124,7 @@ the second fix below. That much load hasn't been repeated since; the test with a
 - A shared window keeps showing while you are on another desktop. A shared app doesn't: macOS only draws it on the desktop in front,
   so viewers see black until you switch to it. The app says so when you pick one
 - The list can include a window that is hidden or minimised, with an empty picture
+- Portrait, Bokeh and Studio are for looks. Large things in the room can still be made out; Strong blur, Stage or a replaced background hide it
 - What was sent can't be called back. Privacy mode stops the next picture, not the ones before it. With the privacy delay on it also
   stops the seconds that are still held, but nothing older
 - With the delay on, a recording still has the seconds that privacy mode kept from viewers

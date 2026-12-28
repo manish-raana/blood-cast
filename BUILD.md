@@ -15,7 +15,7 @@ HaishinKit is pinned to 2.3.3, and `native/Package.resolved` pins what it needs.
 |---|---|
 | `scripts/bundle.sh` | `build/BloodCast.app`, release |
 | `scripts/bundle.sh --debug` | the same, unoptimized Blood code |
-| `scripts/make-dmg.sh` | `build/BloodCast-0.4.0.dmg` from that app |
+| `scripts/make-dmg.sh` | `build/BloodCast-0.5.0.dmg` from that app |
 | `scripts/build-dev.sh` | `build/bloodcast-dev`, the plain program, for tests |
 | `swift scripts/make-icon.swift` | redraws the app icon |
 
@@ -32,8 +32,8 @@ If two certificates have the same name, use the fingerprint that `security find-
 
 | Command | What it does |
 |---|---|
-| `scripts/test.sh fast` | lint and 128 unit tests |
-| `scripts/test.sh` | those, plus 30 streams and recordings on this Mac |
+| `scripts/test.sh fast` | lint and 132 unit tests |
+| `scripts/test.sh` | those, plus 33 streams and recordings on this Mac |
 | `scripts/e2e.py reconnect zoom` | only the named ones |
 | `scripts/e2e.py protected` | records your own display while a cyan test window opens, with and without protection. Needs screen recording permission; the recordings are deleted |
 
@@ -98,9 +98,9 @@ Not done yet. It needs a paid Apple Developer account and a **Developer ID Appli
 3. Notarize and staple:
 
    ```sh
-   xcrun notarytool submit build/BloodCast-0.4.0.dmg --keychain-profile bloodcast --wait
-   xcrun stapler staple build/BloodCast-0.4.0.dmg
-   spctl --assess --type open --context context:primary-signature -v build/BloodCast-0.4.0.dmg
+   xcrun notarytool submit build/BloodCast-0.5.0.dmg --keychain-profile bloodcast --wait
+   xcrun stapler staple build/BloodCast-0.5.0.dmg
+   spctl --assess --type open --context context:primary-signature -v build/BloodCast-0.5.0.dmg
    ```
 
 Test the hardened build with camera, microphone and screen before you publish it. A build signed for development, with the same
