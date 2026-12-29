@@ -1,0 +1,21 @@
+Watch what happens when I click.
+There. Your view moved. My screen didn't.
+This is BloodCast, a small Mac app for live streaming your screen. It does the camera work for you.
+Going live takes three steps.
+One. Choose what to share: a screen, a window, or an app.
+Two. Add where it goes: X, YouTube, Twitch, or any RTMP server.
+Find My Key opens the right page. Paste the key, and it's kept in your Mac's Keychain.
+Three. Press Start Streaming.
+Now forget about the camera, and just work.
+Click, and it goes in.
+Keep going, and it stays with you.
+Rest for two and a half seconds, and it goes back out.
+Your webcam can move aside when you work underneath it.
+Effects has backgrounds, layouts, and a bigger cursor.
+And if something private comes up, press Control, Option, P.
+They saw that, and heard nothing.
+It can stream to four places at once. If one drops, the others carry on while it reconnects.
+Not going live? Just record.
+BloodCast is open source. It's early, so for now, you build it yourself.
+Oh, and the camera in this video? Nobody moved it. It just followed my clicks.
+BloodCast. The camera work is done for you.

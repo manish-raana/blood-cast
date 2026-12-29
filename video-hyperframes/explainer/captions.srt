@@ -1,0 +1,113 @@
+1
+00:00:00,100 --> 00:00:01,833
+Watch what happens when I click.
+
+2
+00:00:01,867 --> 00:00:04,887
+There. Your view moved. My screen didn’t.
+
+3
+00:00:05,200 --> 00:00:09,700
+This is BloodCast, a small Mac app
+for live streaming your screen.
+
+4
+00:00:09,733 --> 00:00:11,573
+It does the camera work for you.
+
+5
+00:00:11,700 --> 00:00:13,767
+Going live takes three steps.
+
+6
+00:00:13,800 --> 00:00:18,440
+One. Choose what to share:
+a screen, a window, or an app.
+
+7
+00:00:18,833 --> 00:00:24,400
+Two. Add where it goes: X, YouTube,
+Twitch, or any RTMP server.
+
+8
+00:00:24,433 --> 00:00:26,943
+Find My Key opens the right page.
+
+9
+00:00:27,500 --> 00:00:30,333
+Paste the key,
+and it’s kept in your Mac’s Keychain.
+
+10
+00:00:30,367 --> 00:00:32,683
+Three. Press Start Streaming.
+
+11
+00:00:34,200 --> 00:00:36,850
+Now forget about the camera,
+and just work.
+
+12
+00:00:38,933 --> 00:00:42,367
+Click, and it goes in.
+Keep going, and it stays with you.
+
+13
+00:00:42,400 --> 00:00:45,657
+Rest for two and a half seconds…
+and it goes back out.
+
+14
+00:00:46,500 --> 00:00:49,350
+Your webcam can move aside
+when you work underneath it.
+
+15
+00:00:50,267 --> 00:00:54,527
+Effects has backgrounds,
+layouts, and a bigger cursor.
+
+16
+00:00:55,067 --> 00:00:58,933
+And if something private comes up,
+press Control, Option, P.
+
+17
+00:00:59,100 --> 00:01:02,250
+They saw that. And heard nothing.
+
+18
+00:01:02,700 --> 00:01:05,160
+It can stream to four places at once.
+
+19
+00:01:05,200 --> 00:01:08,300
+If one drops,
+the others carry on while it reconnects.
+
+20
+00:01:08,600 --> 00:01:10,940
+Not going live? Just record.
+
+21
+00:01:11,400 --> 00:01:13,400
+BloodCast is open source.
+
+22
+00:01:13,433 --> 00:01:16,273
+It’s early, so for now,
+you build it yourself.
+
+23
+00:01:16,600 --> 00:01:18,567
+Oh, and the camera in this video?
+
+24
+00:01:18,600 --> 00:01:21,397
+Nobody moved it.
+It just followed my clicks.
+
+25
+00:01:22,000 --> 00:01:25,380
+BloodCast.
+The camera work is done for you.
