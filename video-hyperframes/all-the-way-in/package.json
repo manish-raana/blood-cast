@@ -1,0 +1,28 @@
+{
+  "name": "all-the-way-in",
+  "description": "A film drawn and scored in code.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "score": "node scripts/score.mjs",
+    "fonts": "node scripts/bake-fonts.mjs",
+    "shoot": "node tools/shoot.mjs",
+    "draft": "node tools/draft.mjs",
+    "listen": "node tools/listen.mjs",
+    "check": "node scripts/check.mjs",
+    "render": "node scripts/render.mjs",
+    "verify": "node tools/verify.mjs",
+    "small": "node scripts/small.mjs",
+    "preview": "npx --yes hyperframes@0.10.80 preview --background"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "6.0.1",
+    "@fontsource-variable/jetbrains-mono": "6.0.1",
+    "esbuild": "0.28.2",
+    "fontkit": "3.1.1",
+    "pathkit-wasm": "1.0.0",
+    "puppeteer-core": "26.3.0",
+    "three": "0.188.0"
+  }
+}

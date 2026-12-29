@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" data-resolution="landscape">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>BloodCast: a film</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1920px; height: 1080px; overflow: hidden; background: #000; }
+      #root { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
+      .clip { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+      #film { display: block; }
+    </style>
+  </head>
+  <body>
+    <!-- Sizes, lengths, the title and the description are written by `npm run build`, from src/timing.js and src/brand.js. -->
+    <div id="root" data-composition-id="main" data-start="0" data-duration="60" data-fps="60" data-width="1920" data-height="1080">
+      <!-- The whole picture is drawn by film.js, which is src/ bundled. parts.js is three.js, and the letters and pictures. -->
+      <canvas id="film" class="clip" data-start="0" data-duration="60" data-track-index="0" data-layout-allow-overflow role="img" aria-label="BloodCast, a live streaming app for the Mac. One zoom that goes deeper with every click, down to the line of code that says when to go back out, and then all the way back out."></canvas>
+      <!-- The score is written in src/score and rendered by `npm run score`. -->
+      <audio id="mix" src="assets/mix.wav" data-start="0" data-duration="60" data-track-index="1" data-volume="1"></audio>
+    </div>
+    <script src="parts.js"></script>
+    <script src="film.js"></script>
+    <script>
+      // The film draws itself whenever HyperFrames asks for a time. The timeline is here for its length, and for the names
+      // of the shots.
+      const tl = gsap.timeline({ paused: true });
+      for (const [name, frame] of Object.entries(window.film.shots)) tl.addLabel(name, frame / window.film.FPS);
+      tl.set({}, {}, window.film.FRAMES / window.film.FPS);
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>

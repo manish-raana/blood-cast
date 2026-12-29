@@ -1,0 +1,7 @@
+node_modules
+renders
+stills
+.hyperframes
+snapshots
+# Made by `npm run score`, the same every time.
+assets/mix.wav
