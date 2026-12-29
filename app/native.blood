@@ -221,6 +221,7 @@ pub fn fault_of(code: i32) -> cast.Fault {
         5i32 => .Encoder
         6i32 => .Untrusted
         7i32 => .Address
+        8i32 => .Ignored
         _ => .Dropped
     }
 }

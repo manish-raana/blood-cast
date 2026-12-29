@@ -40,7 +40,7 @@ test "connecting can be cancelled, and a late answer changes nothing" {
 }
 
 test "a first connection that fails says why at once" {
-    for why in [Fault.Unreachable, .TimedOut, .Refused, .Untrusted, .Address, .Encoder] {
+    for why in [Fault.Unreachable, .TimedOut, .Refused, .Ignored, .Untrusted, .Address, .Encoder] {
         let s = Stream {}
         s.step(.Start, 1.0)
         s.step(.Began { attempt: 1u32 }, 1.0)
@@ -54,6 +54,15 @@ test "a server that hangs up straight away points at the key" {
     let s = live(1.0)
     s.step(.Broke { attempt: 1u32, why: .Dropped }, 2.0)
     assert s.phase == .Failed { why: .KeyRejected }
+}
+
+test "a server that ignores the stream after a lost connection is tried again, because it may still hold the old one" {
+    let s = live(1.0)
+    s.step(.Broke { attempt: 1u32, why: .Dropped }, 40.0)
+    s.step(.Tick { stalled: 0.0 }, 41.0)
+    s.step(.Began { attempt: 2u32 }, 41.0)
+    s.step(.Broke { attempt: 2u32, why: .Ignored }, 46.0)
+    assert s.is_retrying() && s.tries == 2u32
 }
 
 test "a lost connection waits longer each time and gives up after ten tries" {

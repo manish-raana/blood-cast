@@ -1,5 +1,6 @@
 import AVFoundation
 import CBloodCast
+import Combine
 import HaishinKit
 import Logboard
 import Network
@@ -75,16 +76,17 @@ final class Publisher: @unchecked Sendable {
         guard let u = URL(string: job.url), let scheme = u.scheme, ["rtmp", "rtmps"].contains(scheme), u.host != nil else { onState?(n, 3, 7); return }
         onState?(n, 1, 0)
         let link = RTMPConnection(requestTimeout: 5000)
-        // Given the name, HaishinKit would wait for answers to the two requests below, and many
-        // servers never send them. They are sent here instead, without waiting.
+        // Given the name, HaishinKit would wait for answers to `releaseStream` and `FCPublish`, and
+        // many servers never send them. `nameKey` sends them instead, without waiting.
         let stream = RTMPStream(connection: link)
+        let naming = await link.nameKey(job.key)
+        defer { naming.cancel() }
         await stream.setBitRateStrategy(Meter { [weak self] r in self?.measured(n, r) })
         let ended = await link.status
         do {
             try await withTaskCancellationHandler {
                 _ = try await link.connect(job.url)
                 try Task.checkCancellation()
-                for ask in ["releaseStream", "FCPublish"] { Task { _ = try? await link.call(ask, arguments: job.key) } }
                 _ = try await stream.publish(job.key, type: .live, metadata: { _ in
                     ["duration": 0, "width": Double(job.w), "height": Double(job.h), "framerate": Double(job.fps), "videocodecid": 7, "videodatarate": Double(job.videoKbps),
                      "audiocodecid": 10, "audiodatarate": Double(job.soundKbps), "audiosamplerate": soundRate, "audiosamplesize": 16, "stereo": true, "encoder": "BloodCast"]
@@ -157,10 +159,25 @@ final class Publisher: @unchecked Sendable {
         }
         switch e {
         case RTMPConnection.Error.connectionTimedOut: return 2
-        case RTMPConnection.Error.requestTimedOut, RTMPStream.Error.requestTimedOut: return 2
+        case RTMPConnection.Error.requestTimedOut: return 2
+        // Connected, but no answer to `publish`. X does this when it doesn't know the key.
+        case RTMPStream.Error.requestTimedOut: return 8
         case RTMPConnection.Error.requestFailed, RTMPStream.Error.requestFailed: return 3
         case RTMPConnection.Error.unsupportedCommand: return 7
         default: return 1
+        }
+    }
+}
+
+private extension RTMPConnection {
+    /// Names the stream key as soon as the server has taken the connection.
+    ///
+    /// The key has to come before `createStream`, which HaishinKit sends by itself right after connecting:
+    /// X never answers `publish` otherwise. The closure and its tasks run on this actor. They are in its
+    /// queue before `connect` can go on, so the two requests leave first, and in this order.
+    func nameKey(_ key: String) -> AnyCancellable {
+        $connected.first { $0 }.sink { _ in
+            for ask in ["releaseStream", "FCPublish"] { Task { _ = try? await self.call(ask, arguments: key) } }
         }
     }
 }

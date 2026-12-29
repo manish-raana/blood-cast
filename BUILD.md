@@ -32,8 +32,8 @@ If two certificates have the same name, use the fingerprint that `security find-
 
 | Command | What it does |
 |---|---|
-| `scripts/test.sh fast` | lint and 132 unit tests |
-| `scripts/test.sh` | those, plus 33 streams and recordings on this Mac |
+| `scripts/test.sh fast` | lint and 134 unit tests |
+| `scripts/test.sh` | those, plus 35 streams and recordings on this Mac |
 | `scripts/e2e.py reconnect zoom` | only the named ones |
 | `scripts/e2e.py protected` | records your own display while a cyan test window opens, with and without protection. Needs screen recording permission; the recordings are deleted |
 
@@ -53,6 +53,9 @@ the whole way from finding the face to the recorded picture. `faceless` checks t
 
 The `several` tests stream to two or three servers at once. One of them dies and comes back, can't be reached, or stops reading, and
 the others must not lose a single picture.
+
+The `ignored` and `key-first` tests bring their own server with X's habits: it connects, but never accepts a stream with a key it doesn't
+know, or with one that it was told too late.
 
 To try the app by hand without going live anywhere:
 

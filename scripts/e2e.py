@@ -5,7 +5,7 @@
 
 Nothing leaves the machine: every server listens on 127.0.0.1.
 """
-import array, json, math, os, signal, subprocess, sys, tempfile, threading, time
+import array, contextlib, json, math, os, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.environ.get("BLOODCAST", os.path.join(ROOT, "build", "bloodcast-dev"))
@@ -152,6 +152,66 @@ def refused(c, port):
     app = stream(port, "--seconds", "5")
     said = app.communicate(timeout=60)[1]
     c.that(app.returncode == 1 and "can't be reached" in said, f"no server: {said.strip().splitlines()[-1]}")
+
+
+def like_x(port, key):
+    """A server with X's habits: it never answers `publish` for a key it doesn't know, or one it was told only after `createStream`.
+    Returns the socket to close and, for each connection, what it was asked for in order."""
+    def text(s): return b"\x02" + struct.pack(">H", len(s)) + s
+    def message(body, stream=0): return b"\x03\0\0\0" + len(body).to_bytes(3, "big") + b"\x14" + struct.pack("<I", stream) + body
+    one = b"\x00" + struct.pack(">d", 1)
+    calls = [b"connect", b"releaseStream", b"FCPublish", b"createStream", b"publish"]
+    door = socket.create_server(("127.0.0.1", port))
+    seen = []
+    def talk(s):
+        asked = []
+        seen.append(asked)
+        # The app hanging up is how this ends.
+        with s, contextlib.suppress(ConnectionError):
+            got = b""
+            while len(got) < 1537: got += s.recv(4096)
+            s.sendall(b"\x03" + bytes(1536) + got[1:1537])
+            got = got[1537:]
+            while "publish" not in asked and (d := s.recv(4096)):
+                got += d
+                new = sorted((got.find(text(n)), n) for n in calls if n.decode() not in asked and text(n) in got)
+                for at, n in new:
+                    # Wait for the number that follows the name.
+                    if len(got) < at + len(n) + 12: break
+                    asked.append(n.decode())
+                    if n == b"connect": s.sendall(message(text(b"_result") + one + b"\x05\x05"))
+                    if n == b"createStream": s.sendall(message(text(b"_result") + got[at + 15:at + 24] + b"\x05" + one))
+                    if n == b"publish" and asked.index("publish") == 4 and asked.index("FCPublish") < asked.index("createStream") and text(key.encode()) in got:
+                        s.sendall(message(text(b"onStatus") + b"\x00" + bytes(8) + b"\x05\x03" + b"".join(struct.pack(">H", len(k)) + k + text(v) for k, v in ((b"level", b"status"), (b"code", b"NetStream.Publish.Start"))) + b"\0\0\x09", 1))
+            while s.recv(65536): pass
+    def answer():
+        with contextlib.suppress(OSError):
+            while True: threading.Thread(target=talk, args=(door.accept()[0],), daemon=True).start()
+    threading.Thread(target=answer, daemon=True).start()
+    return door, seen
+
+
+def ignored(c, port):
+    door, seen = like_x(port, "another-key")
+    app = stream(port, "--seconds", "15")
+    said = app.communicate(timeout=60)[1]
+    door.close()
+    c.that(seen and "publish" in seen[0], f"the server was asked for {', '.join(seen[0]) if seen else 'nothing'}")
+    c.that(app.returncode == 1 and "never accepted the stream" in said and "stream key" in said, f"no answer to publish: {said.strip().splitlines()[-1]}")
+    c.that(KEY not in said, "the stream key is not in the output")
+
+
+def key_first(c, port):
+    """Several times, because the order must not depend on timing."""
+    door, seen = like_x(port, KEY)
+    apps = [stream(port, "--seconds", "4", "--quality", "720p30") for _ in range(4)]
+    apps_said = [a.communicate(timeout=60)[1] for a in apps]
+    apps = apps + [stream(port, "--seconds", "3", "--quality", "720p30") for _ in range(4)]
+    apps_said += [a.communicate(timeout=60)[1] for a in apps[4:]]
+    door.close()
+    want = ["connect", "releaseStream", "FCPublish", "createStream", "publish"]
+    c.that(len(seen) == 8 and all(s == want for s in seen), f"{sum(s == want for s in seen)} of 8 connections named the key before asking for a channel")
+    c.that(all(a.returncode == 0 and "Phase.Live" in s for a, s in zip(apps, apps_said)), "a server that insists on it, like X, accepted all of them")
 
 
 def camera(c, port, shape):
@@ -781,6 +841,8 @@ CASES = {
     "camera-circle": lambda c: camera(c, 19357, "circle"),
     "camera-rounded": lambda c: camera(c, 19358, "rounded"),
     "no-server": lambda c: refused(c, 19356),
+    "ignored": lambda c: ignored(c, 19359),
+    "key-first": lambda c: key_first(c, 19360),
     "zoom": lambda c: zoom(c, 19361),
     "corners": lambda c: corners(c, 0),
     "covered": lambda c: covered(c, 0),

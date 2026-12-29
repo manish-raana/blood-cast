@@ -311,7 +311,7 @@ priv fn place_event(mut a: App, place: u64, e: cast.Event) {
         .Failed { why } => {
             let over = !a.stream.is_busy()
             if over && a.with_stream { a.with_stream = false; a.todo.push(.StopRecord) }
-            let fix: Fix = match why { .KeyRejected | .Refused | .Address | .NoKey => .EditKey, _ => .Retry }
+            let fix: Fix = match why { .KeyRejected | .Refused | .Ignored | .Address | .NoKey => .EditKey, _ => .Retry }
             let text = fault_text(why)
             warn(mut a, if a.stream.places.len() > 1 { "${a.stream.places[place].title}: $text" } else { text }, fix)
             a.about = a.stream.places[place].id.clone()

@@ -197,4 +197,7 @@ Idle ─start─> Connecting ──> Live ──connection lost──> Waiting �
 
 - Pauses between tries grow up to 30 seconds. After 20 steady seconds the count starts again.
 - A server that ends the stream within 6 seconds has refused it, usually because of the key. That isn't retried.
+- A server that connects but doesn't answer the request to publish within 5 seconds has ignored the stream. X does this with a key it
+  doesn't know, so the message points at the key.
+- The key is named (`releaseStream`, `FCPublish`) before the channel is asked for (`createStream`). X ignores the stream otherwise.
 - Stop works in every state. A recording goes on without the stream unless it was started with it.

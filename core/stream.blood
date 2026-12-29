@@ -14,6 +14,8 @@ pub enum Fault {
     Refused
     /// The server accepted the stream and hung up straight away, which is what a wrong key looks like.
     KeyRejected
+    /// The server took the connection but never answered the request to publish. X does this with a key it doesn't know.
+    Ignored
     Dropped
     /// This Mac couldn't start its video encoder.
     Encoder
@@ -27,7 +29,7 @@ pub enum Fault {
 
 /// Whether the same attempt could work a moment later.
 pub fn Fault.can_retry(f: Fault) -> bool {
-    match f { .Unreachable | .TimedOut | .Refused | .Dropped => true, _ => false }
+    match f { .Unreachable | .TimedOut | .Refused | .Ignored | .Dropped => true, _ => false }
 }
 
 @derive(Copy, Eq, Show)

@@ -31,7 +31,9 @@ enum { BC_LINK_IDLE = 0, BC_LINK_CONNECTING = 1, BC_LINK_PUBLISHING = 2, BC_LINK
 
 /* BcLink.error */
 enum { BC_ERR_NONE = 0, BC_ERR_UNREACHABLE = 1, BC_ERR_TIMEOUT = 2, BC_ERR_REFUSED = 3,
-       BC_ERR_DROPPED = 4, BC_ERR_ENCODER = 5, BC_ERR_TLS = 6, BC_ERR_ADDRESS = 7 };
+       BC_ERR_DROPPED = 4, BC_ERR_ENCODER = 5, BC_ERR_TLS = 6, BC_ERR_ADDRESS = 7,
+       /* The server took the connection but never answered the request to publish. */
+       BC_ERR_IGNORED = 8 };
 
 /* permissions */
 enum { BC_PERM_SCREEN = 1, BC_PERM_CAMERA = 2, BC_PERM_MIC = 3,

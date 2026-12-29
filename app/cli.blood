@@ -220,6 +220,7 @@ pub fn fault_text(f: cast.Fault) -> str {
         .TimedOut => "The server didn't answer in time. Check the server URL and try again."
         .Refused => "The server refused the stream. Check the stream key, and that the stream is set up on the service."
         .KeyRejected => "The server ended the stream right away. Check the stream key."
+        .Ignored => "The server answered but never accepted the stream. Check the stream key, and that the stream is set up on the service."
         .Dropped => "The connection was lost and couldn't be restored."
         .Encoder => "The video encoder couldn't start. Close other video apps and try again."
         .Untrusted => "The server's certificate isn't trusted, so nothing was sent."

@@ -31,9 +31,9 @@ Not planned: timeline or editor, scenes, accounts, cloud, analytics, subscriptio
 
 Automatically, on the current code:
 
-- **132 unit tests:** zoom and layout maths, coordinates at the edges, shortcut rules, stream states, several destinations, settings, lost devices,
+- **134 unit tests:** zoom and layout maths, coordinates at the edges, shortcut rules, stream states, several destinations, settings, lost devices,
   privacy and its delay, protected apps, recording rules
-- **33 streams and recordings on this Mac,** measured from the received video:
+- **35 streams and recordings on this Mac,** measured from the received video:
   - 30.00 and 60.00 frames a second, constant bitrate, keyframes, sound within 40 ms of the picture
   - A click zooms to 1.6 times in the stream and in the recording. Both hold the same encoded pictures
   - The view never shows an empty edge, and never jumps between two pictures
@@ -98,12 +98,13 @@ the second fix below. That much load hasn't been repeated since; the test with a
 - **The app could freeze** when a stream started during a recording. macOS's encoder service and the app waited for each other.
   Before the fix a group of six sessions locked up entirely, afterwards 42 of 42 ran.
 - A busy GPU held up the whole engine. It no longer waits for the GPU.
+- **X never accepted a stream.** It ignores one whose key it is told only after the request for a channel, and the key came second.
+  Now it comes first. A server that takes the connection but not the stream also gets its own message, which leads to the stream key
 
 ## Not checked yet
 
-- **X, YouTube and Twitch.** Nothing was sent to a real service, because that could have been public. That includes X with a keyframe
-  every 2 seconds, which it gets together with other services
-- **RTMPS to a trusted server.** Only the refusal was tested
+- **YouTube and Twitch.** Nothing was sent to either, because that could have been public. X has accepted a real stream over RTMPS, but
+  what arrived there wasn't measured. X with a keyframe every 2 seconds, which it gets together with other services, wasn't tried
 - **Whether the face filters look good on a real face,** with a beard, glasses, strong make-up or poor light
 - **How the camera modes look on a real person** in a real room
 - **How clean the outline is around a real person,** with hair, glasses, headphones or poor light. macOS doesn't take a drawing for a

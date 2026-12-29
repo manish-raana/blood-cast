@@ -633,6 +633,16 @@ test "only what is ticked is streamed to, and the last tick stays" {
     assert did(a, "connect") == 1 && a.stream.places[0].id == "destination-2"
 }
 
+test "a server that never accepts the stream points at the key, one that never answers doesn't" {
+    for (error, fix, key) in [(8i32, Fix.EditKey, true), (2i32, Fix.Retry, false)] {
+        let a = ready()
+        step(mut a, .Start)
+        step(mut a, .Began { place: 0, attempt: 1u32 })
+        linked(mut a, [Link { state: LINK_FAILED, error, attempt: 1u32 }], 106.0)
+        assert a.note is .Some(n) && n.bad && n.fix == fix && n.text.contains("stream key") == key
+    }
+}
+
 test "a destination that is turned away says so by name, and the others go on" {
     let a = three()
     let _ = live(mut a)

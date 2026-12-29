@@ -15,8 +15,8 @@ or to several of them at once. Or just record it to your Mac.
 *Recorded with BloodCast. The window is a demo and its two clicks are scripted. The zoom, cursor and background are the app's own.*
 
 > [!NOTE]
-> **This is an early version, 0.5.0.** It has been tested with servers on the same Mac, but not yet with a real X,
-> YouTube or Twitch account. [PROGRESS.md](PROGRESS.md) lists what has been checked and what hasn't.
+> **This is an early version, 0.5.0.** It has been tested with servers on the same Mac and has streamed to X, but not
+> yet to a real YouTube or Twitch account. [PROGRESS.md](PROGRESS.md) lists what has been checked and what hasn't.
 
 ## What it does
 

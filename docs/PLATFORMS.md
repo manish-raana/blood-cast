@@ -44,5 +44,5 @@ BloodCast never signs in to these services, so it can't tell which of these is t
 
 ## Status
 
-No stream has been sent to a real X, YouTube or Twitch account yet. Everything was tested against RTMP servers on
+X has accepted a real stream. None has been sent to a real YouTube or Twitch account yet. Everything else was tested against RTMP servers on
 the same Mac. The suggested server addresses and the **Find My Key** links have not been tried with an account.
