@@ -1,0 +1,20 @@
+{
+  "name": "one-drop",
+  "description": "A 20 second film for BloodCast, drawn and scored in code.",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "npx --yes hyperframes@0.10.80 preview",
+    "build": "node scripts/build.mjs",
+    "score": "node scripts/score.mjs",
+    "check": "npx --yes hyperframes@0.10.80 check",
+    "render": "node scripts/render.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "6.0.1",
+    "@fontsource-variable/jetbrains-mono": "6.0.1",
+    "esbuild": "0.28.2",
+    "three": "0.188.0"
+  }
+}
